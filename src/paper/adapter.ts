@@ -16,16 +16,25 @@ export type CiteRef = {
   line: number
 }
 
+/** 论文里的一节：标题行、标题行号、标题与下一个同级标题之间的正文。 */
+export type PaperSection = {
+  /** 标题文字（去掉标记），无标题的文件为空串 */
+  heading: string
+  /** 标题所在行号，1 起始；无标题为 1 */
+  line: number
+  body: string
+  /** 第一个标题之前的导言片段：不是章节，不参与空章节判定 */
+  preamble?: boolean
+}
+
 /**
  * 排版引擎适配器。每种引擎只回答五个问题：注释在哪、代码块在哪、
- * 图在哪引用、文献怎么引、标题后的正文是什么。检查项本身与引擎无关。
+ * 图在哪引用、文献怎么引、怎样切成节。检查项本身与引擎无关。
  */
 export type PaperAdapter = {
   engine: 'typst' | 'latex' | 'markdown'
   /** 论文源文件的扩展名，用于收集全部源文件 */
   sourceExtensions: string[]
-  /** 是否是独立章节文件（决定要不要查空章节） */
-  isSectionFile: (file: string, main: string) => boolean
   /** 去掉行内注释；返回等长字符串，保持列位置 */
   stripComment: (line: string) => string
   /** 把代码块替换成等长空白，保持行号 */
@@ -37,8 +46,11 @@ export type PaperAdapter = {
   definedCitationKeys: (files: PaperFile[], main: PaperFile) => Promise<Set<string>>
   /** 找图时依次查找的目录 */
   imageSearchDirs: (file: PaperFile, main: PaperFile) => string[]
-  /** 去掉标题行后的正文 */
-  sectionBody: (text: string) => string
+  /**
+   * 按节切分。只切该文件里出现的最高级标题，子标题留在 body 里，
+   * 否则一个 `== 小节` 就会被当成一个空章节。没有标题时整篇算一节。
+   */
+  sections: (text: string) => PaperSection[]
 }
 
 /** 把 [start, end) 换成等长空白，只保留换行。 */
@@ -77,4 +89,38 @@ export function matchParen(text: string, openIdx: number): number {
     }
   }
   return -1
+}
+
+/**
+ * 通用的按标题行切分：pattern 必须带一个「级别」捕获组，级别只用于取最高级，
+ * 标题文字取 group 2。没有标题的文件整篇算一节，heading 为空串。
+ */
+export function splitByHeadings(
+  text: string,
+  pattern: RegExp,
+  levelOf: (groups: string[]) => number,
+  titleOf: (groups: string[]) => string,
+): PaperSection[] {
+  const heads: Array<{ index: number; level: number; heading: string }> = []
+  for (const match of text.matchAll(pattern)) {
+    heads.push({ index: match.index, level: levelOf(match.slice(1)), heading: titleOf(match.slice(1)) })
+  }
+  if (heads.length === 0) return text.trim().length === 0 ? [] : [{ heading: '', line: 1, body: text }]
+  const topLevel = Math.min(...heads.map((head) => head.level))
+  const chosen = heads.filter((head) => head.level === topLevel)
+  const sections: PaperSection[] = []
+  // 第一个标题之前的内容也要扫到：LaTeX 章节文件常有前置注释或导言片段。
+  const preamble = text.slice(0, chosen[0].index)
+  if (preamble.trim().length > 0) sections.push({ heading: '', line: 1, body: preamble, preamble: true })
+  chosen.forEach((head, order) => {
+    const nextIndex = order + 1 < chosen.length ? chosen[order + 1].index : text.length
+    const newline = text.indexOf('\n', head.index)
+    const startOfBody = newline === -1 ? text.length : newline + 1
+    sections.push({
+      heading: head.heading,
+      line: lineOf(text, head.index),
+      body: text.slice(startOfBody, Math.max(startOfBody, nextIndex)),
+    })
+  })
+  return sections
 }

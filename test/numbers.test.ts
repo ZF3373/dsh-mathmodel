@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { matchesWithin, scanNumbers, sigDigits } from '../src/numbers.js'
+import { matchesNumber, matchesWithin, normalizeTypographic, scanNumbers, sigDigits } from '../src/numbers.js'
 
 test('数值按有效数字位数比对，位数取登记值精度与配置的较小者', () => {
   assert.equal(sigDigits(100), 3)
@@ -32,4 +32,25 @@ test('扫描一行里的数：千分位、百分号、指数、有效位数与�
     ],
   )
   assert.deepEqual(scanNumbers('变量 x1 与 p2.rmse 不是数字', 1), [])
+})
+
+test('负数带符号扫出来，排版减号与全角减号归一化成 ASCII', () => {
+  assert.deepEqual(scanNumbers('相关系数 -0.8721。', 1).map((item) => [item.text, item.value, item.digits]), [
+    ['-0.8721', -0.8721, 4],
+  ])
+  assert.equal(normalizeTypographic('\u22120.5'), '-0.5')
+  assert.equal(normalizeTypographic('\uff0d0.5'), '-0.5')
+  assert.deepEqual(scanNumbers('写作 \u22120.8721 或者 \uff0d0.8721', 1).map((item) => item.value), [-0.8721, -0.8721])
+  assert.equal(scanNumbers('变量 a-1 不是负数运算', 1).length, 1, 'a-1 里的 1 照常扫出，不做符号推断')
+})
+
+test('百分数与登记值比对时两种口径都试：登记成 95 或 0.95', () => {
+  const [percent] = scanNumbers('覆盖率为 95%', 1)
+  assert.equal(matchesNumber(percent, 95, 4), true)
+  assert.equal(matchesNumber(percent, 0.95, 4), true)
+  assert.equal(matchesNumber(percent, 90, 4), false)
+
+  const [plain] = scanNumbers('覆盖率为 0.95', 1)
+  assert.equal(matchesNumber(plain, 0.95, 4), true)
+  assert.equal(matchesNumber(plain, 95, 4), false, '不带百分号时不按百分比解释')
 })

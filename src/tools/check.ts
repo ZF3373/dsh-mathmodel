@@ -62,6 +62,7 @@ export function checkTool(options: ToolOptions): ToolDefinition {
           valueMatchDigits: options.valueMatchDigits,
           listLimit: options.listLimit,
           maxIssues: options.maxIssues,
+          untrackedMinDigits: options.untrackedMinDigits,
         },
         exec.signal,
       )

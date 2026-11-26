@@ -14,7 +14,7 @@
 | 形态 | 单包 bundle（函数式 `apply` + `inject = ['tools']`） | 四个工具共用一份登记文件和一套检查内核，没有可替换的提供方 |
 | 档位 | M | 多工具 + 配置 + 随包数据，单包足够 |
 | 包名 | `dsh-mathmodel` | 匹配 `(scope/)?dsh-[a-z0-9-]+`；npm 查询 404，未被占用 |
-| 版本 | `0.1.0` | 首发版本约定 |
+| 版本 | `0.1.1` | 首发 0.1.0；0.1.1 修数值符号与按节判定，新增两项检查与一个配置项 |
 | `engines.dsh` | `>=0.2.2-rc.5 <0.3.0-0` | 本机 dsh 为预发布版本；严格 semver 下只有含同版本组预发布元的范围才覆盖它。待 G6 冷装实证 |
 | 拆包 | 不拆 | 官方明令"不要预防性拆分"；没有需要独立演进的角色 |
 
@@ -55,7 +55,8 @@ core 层    project │ registry │ guides │ inspect │ checks/* │ paper/a
 2. **工具层薄**。每个工具只做三件事：手查 schema 表达不了的约束并以 `ToolArgsError` 拒绝、调 core、按 `output.schema` 返回规范值。`src/tools/` 之外的代码不导入 `dsh-tools`。
 3. **检查表驱动**。每项检查是一条 `{ code, severity, run }`，新增检查只加一条记录。
 4. **阶段由产物推导，不存状态**。`stage` 不写进 `project.json`，按各阶段必需产物是否齐备推导。
-5. **引擎无关**。检查逻辑只认适配器回答的五个问题（注释、代码块、图引用、文献引用、章节正文），Typst / LaTeX / Markdown 各实现一份。
+5. **引擎无关**。检查逻辑只认适配器回答的五个问题（注释、代码块、图引用、文献引用、切节），Typst / LaTeX / Markdown 各实现一份。
+6. **按节判定，不按文件累加**。列表过多、空章节都以「一节」为单位：独立章节文件整体算一节，单文件论文按最高级标题切节。按整份文件累加会把「每节三项、四节共十二项」误报成列表过多，也会让 Markdown 单文件论文完全漏检。
 
 ## 4. 模块与职责
 
@@ -70,7 +71,7 @@ core 层    project │ registry │ guides │ inspect │ checks/* │ paper/a
 | 规范 | `src/guides.ts` | 按主题返回 `guides/*.md` |
 | 数值 | `src/numbers.ts` | 从正文扫数；按有效数字比对 |
 | 适配器 | `src/paper/adapter.ts`、`src/paper/adapters.ts` | 适配器接口与三种引擎的实现 |
-| 检查 | `src/checks/*.ts` | 文本、图表、数值、引用、阶段五组检查与检查表 |
+| 检查 | `src/checks/*.ts` | 文本、图表、数值、引用、摘要、阶段六组检查与检查表 |
 | 总装 | `src/inspect.ts` | 读论文、跑检查、推导阶段、汇总 |
 | 工具 | `src/tools/*.ts` | 四个工具定义与共享 schema |
 
@@ -151,21 +152,26 @@ type Issue = {
 | `CITE_UNRESOLVED` | error | `\cite{}` / `@key` 找不到对应文献键或 label |
 | `CAPTION_MISSING` | warn | 图不在带 caption 的 figure 环境里 |
 | `FIG_UNREFERENCED` | warn | `figures/` 下的图未被正文引用 |
-| `NUMBER_UNTRACKED` | warn | 正文里 ≥5 位有效数字的数不在登记表内（附录与代码文件不计） |
+| `CITE_UNUSED` | warn | 文献表里定义了、正文一次没引用的键 |
+| `ABSTRACT_NO_VALUE` | warn | 竞赛论文的摘要章节里没有具体数值 |
+| `NUMBER_UNTRACKED` | warn | 正文里 ≥`untrackedMinDigits` 位有效数字的数不在登记表内（附录与代码文件不计） |
 | `SECTION_EMPTY` | warn | 章节只有标题，没有正文 |
-| `LIST_HEAVY` | warn | 单节列表项超过阈值 |
+| `LIST_HEAVY` | warn | 单节列表项超过 `listLimit` |
 
-**数值比对规则**：论文里的数与登记值四舍五入到 d 位有效数字后相同即视为一致。d 取配置值与登记值自身精度中较小者；整数按写出的全部位数计（100 记 3 位），小数忽略前导零（0.05 记 1 位）。百分数按除以 100 后比对。附录、代码文件中的数不参与追踪。
+**数值比对规则**：论文里的数与登记值四舍五入到 d 位有效数字后相同即视为一致。d 取配置值与登记值自身精度中较小者；整数按写出的全部位数计（100 记 3 位），小数忽略前导零（0.05 记 1 位）。符号参与比对：`-0.87` 与 `0.87` 不同，排版用的 `−`（U+2212）与全角 `－`（U+FF0D）先归一化成 ASCII。百分数按两种口径都比一次：正文写「95%」时，登记成 `95` 或 `0.95` 都算一致。附录、代码文件中的数不参与追踪。
 
 **阶段推导**：`modeling`（建模报告非空）→ `coding`（代码 ≥1、登记 ≥1、图 ≥1）→ `writing`（主文件存在且至少一节有正文）→ `verify`（正文检查 error 为 0）。当前阶段取第一个未通过的阶段。
+
+**按节判定的边界**：`SECTION_EMPTY` 与 `LIST_HEAVY` 跳过两类块——第一个标题之前的导言片段，以及主文件里没有标题的引入骨架（Typst 的 `#include` 列表、LaTeX 的 `\input`）。Markdown 单文件论文的首行 `#` 是文档标题，其下每个 `##` 才是章节。
 
 ### 5.3 配置
 
 ```ts
 interface Config {
-  valueMatchDigits: number   // 数值比对的有效数字位数，默认 4
-  listLimit: number          // LIST_HEAVY 的单节列表数阈值，默认 6
-  maxIssues: number          // 返回的问题数上限，默认 200；截断只影响条数，汇总仍按全量
+  valueMatchDigits: number     // 数值比对的有效数字位数，默认 4
+  listLimit: number            // LIST_HEAVY 的单节列表数阈值，默认 6
+  maxIssues: number            // 返回的问题数上限，默认 200；截断只影响条数，汇总仍按全量
+  untrackedMinDigits: number   // NUMBER_UNTRACKED 的最低有效数字位数，默认 5
 }
 ```
 
@@ -216,16 +222,17 @@ dsh-mathmodel/
 │   ├── numbers.ts
 │   ├── inspect.ts
 │   ├── paper/
-│   │   ├── adapter.ts        # 适配器接口与括号匹配等共用工具
+│   │   ├── adapter.ts        # 适配器接口、括号匹配与通用切节
 │   │   └── adapters.ts       # typst / latex / markdown
 │   ├── checks/
-│   │   ├── types.ts          # PaperContext 与 Check
+│   │   ├── types.ts          # PaperContext、Check、切节与逐行扫描
 │   │   ├── index.ts          # 检查表
 │   │   ├── stage.ts
 │   │   ├── text.ts
 │   │   ├── figures.ts
 │   │   ├── values.ts
-│   │   └── citations.ts
+│   │   ├── citations.ts      # CITE_UNRESOLVED 与 CITE_UNUSED
+│   │   └── abstract.ts       # ABSTRACT_NO_VALUE
 │   └── tools/
 │       ├── shared.ts
 │       ├── init.ts
@@ -234,7 +241,7 @@ dsh-mathmodel/
 │       └── check.ts
 ├── guides/                   # 规范知识，随包分发，全部原创
 ├── examples/                 # 对话示例与最小样例项目
-├── test/                     # 25 个用例，不需要启动 dsh
+├── test/                     # 33 个用例，不需要启动 dsh
 └── README.md
 ```
 
@@ -267,7 +274,7 @@ dsh --profile __PROFILE__
 
 - 加一条检查：在 `src/checks/` 写一个 `{ code, severity, run }`，加进检查表，在 `IssueCode` 登记 code。
 - 加一个规范主题：在 `guides/` 放一个 Markdown，登记进 `GUIDE_TOPICS`。
-- 换排版引擎：在 `src/paper/adapters.ts` 实现适配器，`adapterFor` 按引擎分派。
+- 换排版引擎：在 `src/paper/adapters.ts` 实现适配器，`adapterFor` 按引擎分派；切节可以直接复用 `splitByHeadings`。
 - 自带赛事模板：模板留在用户项目里，插件不感知。
 
 ## 10. 相对参考项目的继承与改进
@@ -289,18 +296,20 @@ dsh --profile __PROFILE__
 
 | 门 | 状态 | 证据 |
 |---|---|---|
-| G2 代码契约 | 通过 | `validate_plugin.py` 0 error / 0 warn；类型检查 0 错误；25 个单测通过 |
+| G2 代码契约 | 通过 | 类型检查 0 错误；33 个单测通过 |
 | G3 打包契约 | 通过 | `pnpm pack` 清单含 patch、入口、`guides/` |
 | G4 真跑 | 通过（模型调用未做） | 干净 profile 里 `--dump-config` 可见本层；探针在宿主 `ToolsService` 中查到四个 `mma_*` 并逐个调用成功；错误结果保留 `name` / `code`；卸载后包从 bundles 与 `node_modules` 移除 |
 | G6 冷装 | 通过 | 从 GitHub 按 commit 安装：首次被 `ERR_PNPM_GIT_DEP_PREPARE_NOT_ALLOWED` 拒绝，写入确切包键后 `prepare` 构建成功；`engines.dsh` 范围通过兼容性检查 |
+| G4 二轮（0.1.x 完善） | 通过 | 临时 profile 用 tarball 安装后复跑探针：四个工具注册并调用成功，`--dump-config` 可见本层；行为探针实测负值与百分数不再误报 `VALUE_MISSING`、`CITE_UNUSED` 与 `ABSTRACT_NO_VALUE` 按预期报出、单节列表多不误报 `LIST_HEAVY`、`project.json` 的 `engine` 非法返回 `MathModelError` / `MMA_INVALID_PROJECT`。验证用的 profile 与 tarball 已删除 |
 
 未做：模型在对话里主动调用工具。测试 profile 没有模型密钥，改为用探针在宿主里直接调用工具，走的是与 agent 循环相同的 `ToolsService.execute`。
 
-### 实测得到的三条事实
+### 实测得到的四条事实
 
 1. **`allowBuilds` 的键不是包名**。pnpm 打印的是 `dsh-mathmodel@https://codeload.github.com/<owner>/dsh-mathmodel/tar.gz/<sha>`，必须原样复制；只写包名 pnpm 会提示设置无法识别。换 commit 后键随之变化。
 2. **本地目录安装是链接方式**。本包从自己的目录解析 peer，而不是宿主的实例；pnpm 会就此告警。要验证真实安装形态，用 tarball 或 GitHub。
 3. **`engines.dsh` 与 DSH peer 范围由兼容性检查按运行中的 dsh 版本核对**，不满足时 `add` 直接被拒（实测：npm `latest` 的旧版 `dsh-web-app` 被拒，本包通过）。
+4. **探针只能在 `apply` 里同步抓住 `ctx.tools`**，且定义要当场取快照。异步回调里再问 `ctx.tools.executable(name)` 会拿到 `undefined`，因为那时应用已进入退出流程；直接调工具定义上的 `execute` 才稳定。
 
 ## 12. 待定项
 

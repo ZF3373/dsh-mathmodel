@@ -9,7 +9,7 @@ import { recordTool } from '../src/tools/record.js'
 import { checkTool } from '../src/tools/check.js'
 import { SAMPLE_PROJECT, withTempDir } from './helpers.js'
 
-const OPTIONS = { valueMatchDigits: 4, listLimit: 6, maxIssues: 200 }
+const OPTIONS = { valueMatchDigits: 4, listLimit: 6, maxIssues: 200, untrackedMinDigits: 5 }
 /** 测试编译产物的位置与 dist/ 不同，这里显式指向仓库里的规范目录。 */
 const GUIDES = fileURLToPath(new URL('../../guides/', import.meta.url))
 const exec = () => ({ signal: new AbortController().signal })

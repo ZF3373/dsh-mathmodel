@@ -11,6 +11,8 @@
 
 在 dsh `0.2.2-rc.5` 上实测：从 GitHub 按 commit 冷装，经 `allowBuilds` 授权后构建成功；四个工具在宿主工具表中注册并可调用；参数错误与未初始化错误在工具结果里保留了 `name` 与 `code`。
 
+第二轮（0.1.x 完善版）另外实测：临时 profile 里用 tarball 安装，探针在宿主 `ToolsService` 中逐个调用四个工具全部成功；`project.json` 里 `engine` 写成非法值时返回 `MathModelError` / `MMA_INVALID_PROJECT`；负值与百分数不再误报 `VALUE_MISSING`；`CITE_UNRESOLVED` / `CITE_UNUSED` / `ABSTRACT_NO_VALUE` 按预期报出；单节列表多的场景不误报 `LIST_HEAVY`。
+
 未实测：模型在对话里主动调用工具（验证用的测试 profile 没有模型密钥，改为在宿主里直接调用工具）。
 
 ## 四个工具
@@ -34,16 +36,22 @@
 | `CITE_UNRESOLVED` | error | 引用的文献键没有定义 |
 | `CAPTION_MISSING` | warn | 图没有 caption |
 | `FIG_UNREFERENCED` | warn | `figures/` 下的图没被引用 |
+| `CITE_UNUSED` | warn | 文献表里定义了、正文一次没引 |
+| `ABSTRACT_NO_VALUE` | warn | 竞赛论文摘要里没有具体数值 |
 | `NUMBER_UNTRACKED` | warn | 正文的高精度数值没有登记 |
 | `SECTION_EMPTY` | warn | 章节只有标题 |
-| `LIST_HEAVY` | warn | 单节列表项过多 |
+| `LIST_HEAVY` | warn | 单节列表项超过 `listLimit` |
+
+`SECTION_EMPTY` 与 `LIST_HEAVY` 都是**按节**判定的：`paper/sections/*.typ` 每个文件算一节，Markdown 单文件论文按二级标题切节，主文件只是引入骨架时不当作章节。所以一节里的列表多、别的节不多，不会被误报；Markdown 里空着的 `## 结论` 也能查出来。
+
+数值比对认负号（含排版的 `−` 与全角 `－`），百分数「95%」对登记成 `95` 或 `0.95` 都算一致。
 
 支持 Typst、LaTeX（xelatex）与 Markdown 三种论文源文件。典型用法见 [examples/README.md](examples/README.md)。
 
 ## 安装
 
 ```sh
-dsh plugin --profile __PROFILE__ add github:__OWNER__/dsh-mathmodel#v0.1.0
+dsh plugin --profile __PROFILE__ add github:__OWNER__/dsh-mathmodel#v0.1.1
 ```
 
 从 GitHub 安装拉的是源码。首次 `add` 会因为 pnpm 不允许运行构建脚本而失败，`dsh` 会指出修法：
@@ -63,7 +71,7 @@ allowBuilds:
 
 | 方式 | 命令 | 说明 |
 |---|---|---|
-| tarball | `pnpm pack`，再 `dsh plugin --profile __PROFILE__ add ./dsh-mathmodel-0.1.0.tgz` | 不需要授权构建，与 GitHub 安装的形态一致 |
+| tarball | `pnpm pack`，再 `dsh plugin --profile __PROFILE__ add ./dsh-mathmodel-0.1.1.tgz` | 不需要授权构建，与 GitHub 安装的形态一致 |
 | 本地目录 | `dsh plugin --profile __PROFILE__ add ./dsh-mathmodel` | 链接方式，本包会从自己目录解析依赖而不是宿主的，只适合开发调试 |
 | GitHub | 见上 | 需要授权构建，发布后的正式安装方式 |
 
@@ -79,15 +87,17 @@ allowBuilds:
         valueMatchDigits: 4
         listLimit: 6
         maxIssues: 200
+        untrackedMinDigits: 5
 ```
 
 | 字段 | 类型 | 默认 | 说明 |
 |---|---|---|---|
 | `valueMatchDigits` | number | `4` | 论文数值与登记值比对的有效数字位数 |
-| `listLimit` | number | `6` | 单个文件允许的列表项上限 |
+| `listLimit` | number | `6` | 单节允许的列表项上限 |
 | `maxIssues` | number | `200` | `mma_check` 一次最多返回的问题数 |
+| `untrackedMinDigits` | number | `5` | `NUMBER_UNTRACKED` 的最低有效数字位数；调大能减少年份、题号带来的噪声 |
 
-后层 patch 会替换目标行的整个 `config`，所以要改就三个都写。
+后层 patch 会替换目标行的整个 `config`，所以要改就四个都写。
 
 ## 验证
 
@@ -102,14 +112,14 @@ dsh --profile __PROFILE__
 
 ```sh
 pnpm install
-pnpm test          # 25 个用例，不需要启动 dsh
+pnpm test          # 33 个用例，不需要启动 dsh
 ```
 
 ## 扩展
 
 - 加一条检查：在 `src/checks/` 写一个 `{ code, severity, run }`，加进 `src/checks/index.ts` 的检查表，并在 `src/types.ts` 的 `IssueCode` 里登记 code。
 - 加一个规范主题：在 `guides/` 放一个 Markdown，登记进 `src/guides.ts` 的 `GUIDE_TOPICS`。
-- 加一种排版引擎：在 `src/paper/adapters.ts` 实现适配器，回答注释、代码块、图引用、文献引用、章节正文五个问题。
+- 加一种排版引擎：在 `src/paper/adapters.ts` 实现适配器，回答注释、代码块、图引用、文献引用、切节五个问题。
 
 ## 卸载
 

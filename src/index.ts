@@ -19,6 +19,7 @@ export function apply(ctx: Context, config: Config) {
     valueMatchDigits: config.valueMatchDigits,
     listLimit: config.listLimit,
     maxIssues: config.maxIssues,
+    untrackedMinDigits: config.untrackedMinDigits,
   }
   ctx.tools.register(initTool(options))
   ctx.tools.register(guideTool(defaultGuidesDir()))

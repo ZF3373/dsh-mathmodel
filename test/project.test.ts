@@ -40,6 +40,30 @@ test('未初始化的项目抛 NOT_INITIALIZED，错误带稳定的 name 与 cod
   })
 })
 
+test('project.json 里的 language / engine 取值非法时报 INVALID_PROJECT', async () => {
+  await withTempDir(async (dir) => {
+    const project = await copySample(dir)
+    const read = async () => readProject(project)
+    const original = JSON.parse(await readFile(join(project, '.mma/project.json'), 'utf8')) as Record<string, unknown>
+
+    await writeFile(join(project, '.mma/project.json'), JSON.stringify({ ...original, language: 'zh-Hans' }))
+    await assert.rejects(read(), (error: unknown) => {
+      assert.ok(error instanceof MathModelError)
+      assert.equal(error.code, 'MMA_INVALID_PROJECT')
+      assert.ok(error.message.includes('language'), error.message)
+      return true
+    })
+
+    await writeFile(join(project, '.mma/project.json'), JSON.stringify({ ...original, engine: 'word' }))
+    await assert.rejects(read(), (error: unknown) => {
+      assert.ok(error instanceof MathModelError)
+      assert.equal(error.code, 'MMA_INVALID_PROJECT')
+      assert.ok(error.message.includes('engine'), error.message)
+      return true
+    })
+  })
+})
+
 test('init 输入的约束检查覆盖 schema 表达不了的规则', () => {
   assert.deepEqual(validateInitInput({ ...input, title: '  ' }), ['title 不能为空'])
   assert.deepEqual(validateInitInput({ ...input, contest: ' ' }), ['contest 不能是空字符串，不填就省略'])

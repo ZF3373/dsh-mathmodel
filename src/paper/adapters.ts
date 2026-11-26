@@ -1,7 +1,7 @@
 import { dirname, resolve } from 'node:path'
 import { readTextFile } from '../fs.js'
-import type { CiteRef, ImageRef, PaperAdapter, PaperFile } from './adapter.js'
-import { blankOut, lineOf, maskWith, matchParen } from './adapter.js'
+import type { CiteRef, ImageRef, PaperAdapter, PaperFile, PaperSection } from './adapter.js'
+import { blankOut, lineOf, maskWith, matchParen, splitByHeadings } from './adapter.js'
 
 /** 从 .bib 文本里取条目键。 */
 export function bibKeys(text: string): string[] {
@@ -17,10 +17,39 @@ async function readOrEmpty(path: string): Promise<string> {
   return (await readTextFile(path, '读取参考文献文件')) ?? ''
 }
 
+/** Typst 标题：`= 标题`，等号个数即层级。 */
+const TYPST_HEADING = /^[ \t]*(=+)[ \t]+(.+?)[ \t]*$/gm
+/** LaTeX 标题：\section / \subsection / \chapter。 */
+const LATEX_HEADING = /^[ \t]*\\(chapter|section|subsection|subsubsection)\*?[ \t]*\{([^}]*)\}/gm
+const LATEX_LEVEL: Record<string, number> = { chapter: 1, section: 2, subsection: 3, subsubsection: 4 }
+/** Markdown 标题：`# 标题`。 */
+const MARKDOWN_HEADING = /^[ \t]*(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$/gm
+/** Markdown 单文件论文的首行大标题是文档标题，不是章节。 */
+const MARKDOWN_TITLE = /^[ \t]*#[ \t]+[^\n]*\n?/
+
+function markdownSections(text: string): PaperSection[] {
+  const title = MARKDOWN_TITLE.exec(text)
+  if (title === null || title.index !== 0) {
+    return splitByHeadings(
+      text,
+      MARKDOWN_HEADING,
+      (groups) => groups[0].length,
+      (groups) => groups[1],
+    )
+  }
+  const rest = text.slice(title[0].length)
+  const lineOffset = title[0].split('\n').length - 1
+  return splitByHeadings(
+    rest,
+    MARKDOWN_HEADING,
+    (groups) => groups[0].length,
+    (groups) => groups[1],
+  ).map((section) => ({ ...section, line: section.line + lineOffset }))
+}
+
 export const typstAdapter: PaperAdapter = {
   engine: 'typst',
   sourceExtensions: ['.typ'],
-  isSectionFile: (file, main) => file !== main && file.endsWith('.typ'),
   stripComment: (line) => {
     const match = /(^|[^:])\/\/.*$/.exec(line)
     if (!match) return line
@@ -75,13 +104,18 @@ export const typstAdapter: PaperAdapter = {
     return keys
   },
   imageSearchDirs: (file) => [dirname(file.abs)],
-  sectionBody: (text) => text.replace(/^\s*=+\s+.*$/m, ''),
+  sections: (text) =>
+    splitByHeadings(
+      text,
+      TYPST_HEADING,
+      (groups) => groups[0].length,
+      (groups) => groups[1],
+    ),
 }
 
 export const latexAdapter: PaperAdapter = {
   engine: 'latex',
   sourceExtensions: ['.tex'],
-  isSectionFile: (file, main) => file !== main && file.endsWith('.tex'),
   stripComment: (line) => {
     const match = /(^|[^\\])%.*$/.exec(line)
     if (!match) return line
@@ -143,13 +177,18 @@ export const latexAdapter: PaperAdapter = {
     }
     return dirs
   },
-  sectionBody: (text) => text.replace(/^\s*\\(?:sub)*section\*?\{[^}]*\}.*$/m, ''),
+  sections: (text) =>
+    splitByHeadings(
+      text,
+      LATEX_HEADING,
+      (groups) => LATEX_LEVEL[groups[0]] ?? 9,
+      (groups) => groups[1],
+    ),
 }
 
 export const markdownAdapter: PaperAdapter = {
   engine: 'markdown',
   sourceExtensions: ['.md'],
-  isSectionFile: () => false,
   stripComment: (line) => line,
   maskCode: (text) => maskWith(maskWith(text, /```[\s\S]*?```/g), /`[^`\n]*`/g),
   imageRefs: (text) =>
@@ -178,7 +217,7 @@ export const markdownAdapter: PaperAdapter = {
     return keys
   },
   imageSearchDirs: (file) => [dirname(file.abs)],
-  sectionBody: (text) => text.replace(/^\s*#{1,6}\s+.*$/m, ''),
+  sections: markdownSections,
 }
 
 export function adapterFor(engine: PaperAdapter['engine']): PaperAdapter {

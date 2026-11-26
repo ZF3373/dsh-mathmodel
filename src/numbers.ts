@@ -5,7 +5,7 @@ export type ScannedNumber = {
   value: number
   /** 后面紧跟 % 号 */
   percent: boolean
-  /** 写法里的有效数字位数 */
+  /** 写法里的有效数字位数（不含符号与小数点） */
   digits: number
   /** 在所在行里的起始列 */
   index: number
@@ -13,7 +13,18 @@ export type ScannedNumber = {
   line: number
 }
 
-const NUMBER_SOURCE = String.raw`(?<![\w.])(\d+(?:,\d{3})*(?:\.\d+)?(?:[eE][+-]?\d+)?)(\s*%)?`
+/**
+ * 排版里的减号有三种写法：ASCII `-`、数学减号 U+2212、全角减号 U+FF0D。
+ * 后两者不是 ASCII 减号，不归一化就会被当成「前面还有一段文字」，符号丢失。
+ */
+const MINUS_SIGNS = /[\u2212\uff0d]/g
+
+/** 把排版用的减号与全角数字归一化成 ASCII，长度不变之外的差异不影响行号。 */
+export function normalizeTypographic(text: string): string {
+  return text.replace(MINUS_SIGNS, '-')
+}
+
+const NUMBER_SOURCE = String.raw`(?<![\w.])([+-]?\d+(?:,\d{3})*(?:\.\d+)?(?:[eE][+-]?\d+)?)(\s*%)?`
 const NUMBER_PATTERN = new RegExp(NUMBER_SOURCE, 'g')
 
 /**
@@ -41,14 +52,17 @@ export function matchesWithin(paper: number, registered: number, maxDigits: numb
   return Math.abs(paper - registered) <= tolerance * (1 + 1e-9)
 }
 
+/** 写法里的有效数字位数：先去掉符号、千分位与小数点，再忽略前导零。 */
 function writtenDigits(text: string): number {
-  return text.replace(/,/g, '').split(/[eE]/)[0].replace('.', '').replace(/^0+/, '').length || 1
+  const mantissa = text.replace(/,/g, '').split(/[eE]/)[0].replace(/^[+-]/, '')
+  const digits = mantissa.replace('.', '').replace(/^0+/, '').length
+  return digits > 0 ? digits : 1
 }
 
 /** 扫描一行里的数。行号由调用方给出，便于保持与原文件的行号一致。 */
 export function scanNumbers(line: string, lineNo: number): ScannedNumber[] {
   const out: ScannedNumber[] = []
-  for (const match of line.matchAll(NUMBER_PATTERN)) {
+  for (const match of normalizeTypographic(line).matchAll(NUMBER_PATTERN)) {
     const text = match[1]
     const value = Number(text.replace(/,/g, ''))
     if (!Number.isFinite(value)) continue
@@ -62,4 +76,13 @@ export function scanNumbers(line: string, lineNo: number): ScannedNumber[] {
     })
   }
   return out
+}
+
+/**
+ * 百分数有两种登记口径：登记成 95 或登记成 0.95。正文写「95%」对两者都算一致，
+ * 所以比对时两种解释都试一次。
+ */
+export function matchesNumber(number: ScannedNumber, registered: number, maxDigits: number): boolean {
+  if (matchesWithin(number.value, registered, maxDigits)) return true
+  return number.percent && matchesWithin(number.value / 100, registered, maxDigits)
 }

@@ -64,6 +64,8 @@ export type IssueCode =
   | 'VALUE_MISSING'
   | 'NUMBER_UNTRACKED'
   | 'CITE_UNRESOLVED'
+  | 'CITE_UNUSED'
+  | 'ABSTRACT_NO_VALUE'
   | 'STAGE_INCOMPLETE'
 
 export type Issue = {

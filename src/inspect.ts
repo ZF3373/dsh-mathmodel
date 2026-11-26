@@ -8,6 +8,7 @@ import { adapterFor } from './paper/adapters.js'
 import type { PaperAdapter, PaperFile } from './paper/adapter.js'
 import { runPaperChecks } from './checks/index.js'
 import { listFigureFiles } from './checks/figures.js'
+import { hasAnyBody } from './checks/text.js'
 import { currentStage, evaluateStages, type StageFacts } from './checks/stage.js'
 import type { CheckOptions, PaperContext } from './checks/types.js'
 
@@ -55,18 +56,28 @@ export async function loadPaper(root: string, project: ProjectConfig, signal?: A
   return { adapter, main, files: [main, ...others] }
 }
 
-/** 是否至少有一节写出了正文。 */
-export function hasSectionBody(paper: LoadedPaper): boolean {
-  const { adapter, main, files } = paper
-  for (const file of files) {
-    if (!adapter.isSectionFile(file.file, main.file)) continue
-    if (adapter.sectionBody(adapter.maskCode(file.text)).trim().length >= 10) return true
-  }
-  return adapter.engine === 'markdown' && main.text.split(/^#{1,6}\s+.*$/m).slice(1).some((part) => part.trim().length >= 10)
-}
-
 function countBy(issues: Issue[], severity: Issue['severity']): number {
   return issues.filter((issue) => issue.severity === severity).length
+}
+
+/** 组装检查上下文。阶段推导与阶段缺项共用同一份，避免重复跑检查。 */
+async function buildContext(
+  root: string,
+  project: ProjectConfig,
+  paper: LoadedPaper,
+  options: CheckOptions,
+  signal?: AbortSignal,
+): Promise<PaperContext> {
+  return {
+    root,
+    project,
+    adapter: paper.adapter,
+    main: paper.main,
+    files: paper.files,
+    registry: await readRegistry(root, project, signal),
+    figureFiles: await listFigureFiles(root, project, signal),
+    options,
+  }
 }
 
 /**
@@ -85,23 +96,16 @@ export async function inspectProject(
     throw new MathModelError(MMA_ERROR_CODES.PAPER_MAIN_MISSING, `论文主文件不存在：${project.paperMain}`)
   }
 
-  let paperIssues: Issue[] = []
-  if (paper !== null) {
-    const check: PaperContext = {
-      root,
-      project,
-      adapter: paper.adapter,
-      main: paper.main,
-      files: paper.files,
-      registry: await readRegistry(root, project, signal),
-      figureFiles: await listFigureFiles(root, project, signal),
-      options: { valueMatchDigits: options.valueMatchDigits, listLimit: options.listLimit },
-    }
-    paperIssues = await runPaperChecks(check)
+  const checkOptions: CheckOptions = {
+    valueMatchDigits: options.valueMatchDigits,
+    listLimit: options.listLimit,
+    untrackedMinDigits: options.untrackedMinDigits,
   }
+  const context = paper === null ? null : await buildContext(root, project, paper, checkOptions, signal)
+  const paperIssues: Issue[] = context === null ? [] : await runPaperChecks(context)
   const facts: StageFacts = {
     paperLoaded: paper !== null,
-    hasSectionBody: paper !== null && hasSectionBody(paper),
+    hasSectionBody: context !== null && hasAnyBody(context),
     paperErrors: countBy(paperIssues, 'error'),
   }
   const stage = currentStage(await evaluateStages(root, project, facts, signal))

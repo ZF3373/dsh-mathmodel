@@ -68,7 +68,13 @@ export function initTool(options: ToolOptions): ToolDefinition {
       const { stage } = await inspectProject(
         args.projectDir,
         project,
-        { scope: 'stage', valueMatchDigits: options.valueMatchDigits, listLimit: options.listLimit, maxIssues: 1 },
+        {
+          scope: 'stage',
+          valueMatchDigits: options.valueMatchDigits,
+          listLimit: options.listLimit,
+          maxIssues: 1,
+          untrackedMinDigits: options.untrackedMinDigits,
+        },
         exec.signal,
       )
       return {

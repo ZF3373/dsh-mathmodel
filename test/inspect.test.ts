@@ -9,7 +9,7 @@ import { readProject } from '../src/project.js'
 import { MMA_ERROR_CODES, MathModelError } from '../src/errors.js'
 import { SAMPLE_PROJECT, copySample, withTempDir } from './helpers.js'
 
-const OPTIONS = { scope: 'all', valueMatchDigits: 4, listLimit: 6, maxIssues: 200 } as const
+const OPTIONS = { scope: 'all', valueMatchDigits: 4, listLimit: 6, maxIssues: 200, untrackedMinDigits: 5 } as const
 
 /** 仓库里的规范目录。测试编译产物的位置与 dist/ 不同，所以要显式给出。 */
 const GUIDES = fileURLToPath(new URL('../../guides/', import.meta.url))

@@ -5,6 +5,7 @@ export type ToolOptions = {
   valueMatchDigits: number
   listLimit: number
   maxIssues: number
+  untrackedMinDigits: number
 }
 
 /** 各工具共用的参数手查。 */

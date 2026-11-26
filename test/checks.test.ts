@@ -3,8 +3,9 @@ import { test } from 'node:test'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { PaperAdapter, PaperFile } from '../src/paper/adapter.js'
-import { latexAdapter, typstAdapter } from '../src/paper/adapters.js'
-import { citationCheck } from '../src/checks/citations.js'
+import { latexAdapter, markdownAdapter, typstAdapter } from '../src/paper/adapters.js'
+import { unusedCitationCheck } from '../src/checks/citations.js'
+import { abstractValueCheck } from '../src/checks/abstract.js'
 import { figureCheck } from '../src/checks/figures.js'
 import { listHeavyCheck, placeholderCheck, sectionEmptyCheck } from '../src/checks/text.js'
 import { untrackedNumberCheck, valueCheck } from '../src/checks/values.js'
@@ -14,7 +15,7 @@ import { withTempDir } from './helpers.js'
 
 const DIRS = { reports: 'reports', code: 'code', figures: 'figures', results: 'results', paper: 'paper' }
 const PROJECT: ProjectConfig = { version: 1, title: 'T', kind: 'contest', language: 'zh', engine: 'typst', dirs: DIRS, paperMain: 'paper/main.typ' }
-const OPTIONS = { valueMatchDigits: 4, listLimit: 6 }
+const OPTIONS = { valueMatchDigits: 4, listLimit: 6, untrackedMinDigits: 5 }
 
 function file(text: string, name = 'paper/main.typ', abs = `/repo/${name}`): PaperFile {
   return { file: name, abs, text }
@@ -83,30 +84,118 @@ test('maskCode 抹掉代码块但保持行号', () => {
   assert.equal(latexAdapter.maskCode(latex).includes('TODO'), false)
 })
 
+test('sections：只按最高级标题切分，子标题留在正文里', () => {
+  const typst = ['= 摘要', '正文 A', '== 子标题', '正文 B', '= 结论', '正文 C'].join('\n')
+  const typstSections = typstAdapter.sections(typst)
+  assert.deepEqual(typstSections.map((section) => [section.heading, section.line]), [
+    ['摘要', 1],
+    ['结论', 5],
+  ])
+  assert.ok(typstSections[0].body.includes('子标题'))
+
+  const latex = ['\\section{方法}', '方法正文', '\\subsection{细节}', '细节正文'].join('\n')
+  assert.deepEqual(latexAdapter.sections(latex).map((section) => section.heading), ['方法'])
+
+  // Markdown 单文件论文：首行的大标题是文档标题，其下每个二级标题才是章节。
+  const markdown = ['# 标题', '## 摘要', '摘要正文', '## 结论', ''].join('\n')
+  const markdownSections = markdownAdapter.sections(markdown)
+  assert.deepEqual(markdownSections.map((section) => section.heading), ['摘要', '结论'])
+
+  // 章节文件里第一个标题之前的内容单独成块，标记为导言，不参与空章节判定。
+  const withPreamble = ['% 导言片段', '\\section{方法}', '正文'].join('\n')
+  const preambleSections = latexAdapter.sections(withPreamble)
+  assert.equal(preambleSections.length, 2)
+  assert.equal(preambleSections[0].preamble, true)
+  assert.equal(preambleSections[0].line, 1)
+})
+
 test('文本检查：占位符是 error，列表过多与空章节是 warn，注释与代码块不参与', async () => {
+  // 主文件只是引入骨架，不带标题；章节都在 sections/ 下。
+  const main = file('#include "sections/06_model.typ"\n', 'paper/main.typ')
   const files = [
+    main,
     file('= 结果\n\n结果待补充。\n\n```python\nTODO = 1\n```\n', 'paper/sections/06_model.typ'),
     file('= 假设\n- 一\n- 二\n- 三\n- 四\n- 五\n- 六\n- 七\n', 'paper/sections/04_assumptions.typ'),
     file('= 符号\n\n// 只有注释\n', 'paper/sections/05_notation.typ'),
   ]
   const paper = context(typstAdapter, files)
   assert.deepEqual((await placeholderCheck.run(paper)).map((issue) => [issue.file, issue.line]), [['paper/sections/06_model.typ', 3]])
-  assert.deepEqual((await sectionEmptyCheck.run(paper)).map((issue) => issue.code), ['SECTION_EMPTY'])
-  assert.deepEqual((await listHeavyCheck.run(paper)).map((issue) => issue.code), ['LIST_HEAVY'])
+  // 06 只有一句占位（不足 10 字），05 只有注释，两者都算空章节；主文件与假设节不算。
+  assert.deepEqual(
+    (await sectionEmptyCheck.run(paper)).map((issue) => issue.file).sort(),
+    ['paper/sections/05_notation.typ', 'paper/sections/06_model.typ'],
+  )
+  assert.deepEqual((await listHeavyCheck.run(paper)).map((issue) => [issue.code, issue.file]), [
+    ['LIST_HEAVY', 'paper/sections/04_assumptions.typ'],
+  ])
+})
+
+test('列表上限按节计算，不按整份文件累加', async () => {
+  // 四节各 2 项，合计 8 项超过上限 6，但没有一节超过。
+  const paper = context(typstAdapter, [
+    file(['= A', '- 1', '- 2', '= B', '- 3', '- 4', '= C', '- 5', '- 6', '= D', '- 7', '- 8'].join('\n'), 'paper/main.typ'),
+  ])
+  assert.deepEqual(await listHeavyCheck.run(paper), [])
+})
+
+test('Markdown 单文件论文的空章节也能查出来', async () => {
+  const paper = context(markdownAdapter, [
+    file(['# 标题', '## 摘要', '本文建立线性回归模型，得到 RMSE 为 0.1479。', '## 结论', ''].join('\n'), 'paper/paper.md'),
+  ])
+  const issues = await sectionEmptyCheck.run(paper)
+  assert.deepEqual(issues.map((issue) => [issue.code, issue.message.includes('结论')]), [['SECTION_EMPTY', true]])
 })
 
 test('数值检查：登记值必须出现在正文里，正文里未登记的高精度数值给出 warn', async () => {
   const entry = (key: string, value: number): RegistryEntry => ({ key, label: key, value, source: 'code/problem1.py', recordedAt: '' })
   const paper = context(typstAdapter, [file('斜率为 2.001，RMSE 为 0.1479，另一个量是 3.14159。')], {
-    registry: { version: 1, entries: [entry('p1.slope', 2.001048951), entry('p1.rmse', 0.14785766), entry('p2.cost', 999)] },
+    registry: {
+      version: 1,
+      entries: [entry('p1.slope', 2.001048951), entry('p1.rmse', 0.14785766), entry('p2.cost', 999)],
+    },
   })
   assert.deepEqual((await valueCheck.run(paper)).map((issue) => issue.message.includes('p2.cost')), [true])
-  assert.deepEqual((await untrackedNumberCheck.run(paper)).map((issue) => [issue.code, issue.line, issue.message.includes('3.14159')]), [['NUMBER_UNTRACKED', 1, true]])
+  assert.deepEqual(
+    (await untrackedNumberCheck.run(paper)).map((issue) => [issue.code, issue.line, issue.message.includes('3.14159')]),
+    [['NUMBER_UNTRACKED', 1, true]],
+  )
 })
 
-test('引用检查：没有定义的键报 error，已定义的不报', async () => {
-  const paper = context(typstAdapter, [file('见 @known。另见 @unknown。\n<known>')])
-  assert.deepEqual((await citationCheck.run(paper)).map((issue) => [issue.code, issue.line]), [['CITE_UNRESOLVED', 1]])
+test('负值、排版减号与百分数都能与登记值对上', async () => {
+  const entry = (key: string, value: number): RegistryEntry => ({ key, label: key, value, source: 'code/problem1.py', recordedAt: '' })
+  const paper = context(markdownAdapter, [file('# 结果\n\n相关系数为 -0.8721，相对误差为 3.25%，覆盖率为 95%。')], {
+    registry: {
+      version: 1,
+      entries: [entry('p1.corr', -0.87213), entry('p1.rel', 0.0325), entry('p1.cover', 0.95)],
+    },
+  })
+  // 排版用的 U+2212 减号与全角减号同样要认。
+  const typographic = context(markdownAdapter, [file('# 结果\n\n相关系数为 \u22120.8721，另一处写作 \uff0d0.8721。')], {
+    registry: { version: 1, entries: [entry('p1.corr', -0.87213)] },
+  })
+  assert.deepEqual(await valueCheck.run(paper), [])
+  assert.deepEqual(await valueCheck.run(typographic), [])
+})
+
+test('引用检查：没有定义的键报 error，定义但没引用的报 warn', async () => {
+  const text = ['= 结果', '见 @known。另见 @unknown。', '<known>', '<orphan>'].join('\n')
+  const paper = context(typstAdapter, [file(text)])
+  const unused = await unusedCitationCheck.run(paper)
+  assert.deepEqual(unused.map((issue) => [issue.code, issue.severity, issue.message.includes('orphan')]), [
+    ['CITE_UNUSED', 'warn', true],
+  ])
+})
+
+test('摘要没有数值时给出 warn，只有竞赛论文才查', async () => {
+  const body = ['= 摘要', '本文建立模型并取得了良好的效果。', '= 问题重述', '题面给出了数据。'].join('\n')
+  const contest = context(typstAdapter, [file(body)])
+  assert.deepEqual((await abstractValueCheck.run(contest)).map((issue) => issue.code), ['ABSTRACT_NO_VALUE'])
+
+  const withNumber = context(typstAdapter, [file(body.replace('良好的效果', 'RMSE 为 0.1479 的效果'))])
+  assert.deepEqual(await abstractValueCheck.run(withNumber), [])
+
+  const research = context(typstAdapter, [file(body)], { project: { ...PROJECT, kind: 'paper' } })
+  assert.deepEqual(await abstractValueCheck.run(research), [])
 })
 
 test('图表检查：缺图是 error，缺 caption 与未引用是 warn', async () => {
@@ -120,7 +209,10 @@ test('图表检查：缺图是 error，缺 caption 与未引用是 warn', async 
       '#image("../figures/a.pdf")',
       '#image("../figures/nope.pdf")',
     ].join('\n')
-    const paper = context(typstAdapter, [file(text, 'paper/main.typ', join(dir, 'paper/main.typ'))], { root: dir, figureFiles: [join(dir, 'figures/orphan.png')] })
+    const paper = context(typstAdapter, [file(text, 'paper/main.typ', join(dir, 'paper/main.typ'))], {
+      root: dir,
+      figureFiles: [join(dir, 'figures/orphan.png')],
+    })
     const issues = await figureCheck.run(paper)
     assert.deepEqual(
       issues.map((issue) => [issue.code, issue.line, issue.severity]),

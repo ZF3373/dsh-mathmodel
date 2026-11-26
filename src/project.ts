@@ -87,6 +87,20 @@ function readDirs(data: Record<string, unknown>): ProjectConfig['dirs'] {
   return out as ProjectConfig['dirs']
 }
 
+const LANGUAGES: readonly Language[] = ['zh', 'en']
+const ENGINES: readonly Engine[] = ['typst', 'latex', 'markdown']
+
+function expectEnum<T extends string>(value: string, allowed: readonly T[], key: string): T {
+  const found = allowed.find((item) => item === value)
+  if (found === undefined) {
+    throw new MathModelError(
+      MMA_ERROR_CODES.INVALID_PROJECT,
+      `${PROJECT_FILE} 的 ${key} 只能是 ${allowed.join('、')}，实际是「${value}」`,
+    )
+  }
+  return found
+}
+
 function validateProject(data: unknown): ProjectConfig {
   if (typeof data !== 'object' || data === null || Array.isArray(data)) {
     throw new MathModelError(MMA_ERROR_CODES.INVALID_PROJECT, `${PROJECT_FILE} 不是一个对象`)
@@ -103,8 +117,8 @@ function validateProject(data: unknown): ProjectConfig {
     version: 1,
     title: expectString(record, 'title'),
     kind,
-    language: expectString(record, 'language') as Language,
-    engine: expectString(record, 'engine') as Engine,
+    language: expectEnum(expectString(record, 'language'), LANGUAGES, 'language'),
+    engine: expectEnum(expectString(record, 'engine'), ENGINES, 'engine'),
     dirs: readDirs(record),
     paperMain: expectString(record, 'paperMain'),
   }
