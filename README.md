@@ -7,6 +7,12 @@
 >
 > 本包是 dsh 组合包（bundle），被 profile 列出时才激活。GitHub 仓库话题请带 `dsh-plugin`，这是官方唯一的发现机制。
 
+## 验证过的内容
+
+在 dsh `0.2.2-rc.5` 上实测：从 GitHub 按 commit 冷装，经 `allowBuilds` 授权后构建成功；四个工具在宿主工具表中注册并可调用；参数错误与未初始化错误在工具结果里保留了 `name` 与 `code`。
+
+未实测：模型在对话里主动调用工具（验证用的测试 profile 没有模型密钥，改为在宿主里直接调用工具）。
+
 ## 四个工具
 
 | 工具 | 做什么 | 何时调用 |
@@ -41,21 +47,25 @@ dsh plugin --profile __PROFILE__ add github:__OWNER__/dsh-mathmodel#v0.1.0
 ```
 
 从 GitHub 安装拉的是源码。首次 `add` 会因为 pnpm 不允许运行构建脚本而失败，`dsh` 会指出修法：
-把提示里的**确切包键**写进该 profile 的 `pnpm-workspace.yaml`，再重新 `add`：
+把 pnpm 打印的**确切包键**原样写进该 profile 的 `pnpm-workspace.yaml`，再重新 `add`。这个键不是包名，而是"包名@下载地址"整串，地址末尾是你锁定的 commit：
 
 ```yaml
 allowBuilds:
-  dsh-mathmodel: true
+  "dsh-mathmodel@https://codeload.github.com/__OWNER__/dsh-mathmodel/tar.gz/<sha>": true
 ```
 
+> 只写 `dsh-mathmodel: true` 不生效，pnpm 会提示该设置无法识别。换 commit 后键也会变，要重新复制。
+>
 > 这个授权等于允许本包的代码在安装时于你的机器上执行，且不在 agent 的沙箱内。
 > 只对源码可信的包授权，并锁 commit（`github:__OWNER__/dsh-mathmodel#<sha>`）。
 
-本地目录或 tarball 安装不需要授权构建：
+本地安装有三种方式，行为不同：
 
-```sh
-dsh plugin --profile __PROFILE__ add ./dsh-mathmodel
-```
+| 方式 | 命令 | 说明 |
+|---|---|---|
+| tarball | `pnpm pack`，再 `dsh plugin --profile __PROFILE__ add ./dsh-mathmodel-0.1.0.tgz` | 不需要授权构建，与 GitHub 安装的形态一致 |
+| 本地目录 | `dsh plugin --profile __PROFILE__ add ./dsh-mathmodel` | 链接方式，本包会从自己目录解析依赖而不是宿主的，只适合开发调试 |
+| GitHub | 见上 | 需要授权构建，发布后的正式安装方式 |
 
 ## 配置
 

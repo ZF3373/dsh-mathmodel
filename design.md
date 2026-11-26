@@ -1,6 +1,6 @@
 # design.md · dsh-mathmodel 设计
 
-> 立项（G0.5 / G1）已过，G2 / G3 已实现。实现与本卡冲突时先改本卡再改代码。
+> 立项（G0.5 / G1）、G2 / G3 已完成，G4 真跑与 G6 冷装已实测，见第 11 节。实现与本卡冲突时先改本卡再改代码。
 > 执行模式：单人（用户选 A）。
 
 ## 1. 立项卡
@@ -285,12 +285,26 @@ dsh --profile __PROFILE__
 | 模板 | 内置 17 套 Typst / LaTeX 模板 | 不内置，引擎中立，用户自带 |
 | 依赖 | 桌面版或 Python + Node + Redis | 一个 bundle，零运行时第三方依赖 |
 
-## 11. 待定项
+## 11. 验证状态
+
+| 门 | 状态 | 证据 |
+|---|---|---|
+| G2 代码契约 | 通过 | `validate_plugin.py` 0 error / 0 warn；类型检查 0 错误；25 个单测通过 |
+| G3 打包契约 | 通过 | `pnpm pack` 清单含 patch、入口、`guides/` |
+| G4 真跑 | 通过（模型调用未做） | 干净 profile 里 `--dump-config` 可见本层；探针在宿主 `ToolsService` 中查到四个 `mma_*` 并逐个调用成功；错误结果保留 `name` / `code`；卸载后包从 bundles 与 `node_modules` 移除 |
+| G6 冷装 | 通过 | 从 GitHub 按 commit 安装：首次被 `ERR_PNPM_GIT_DEP_PREPARE_NOT_ALLOWED` 拒绝，写入确切包键后 `prepare` 构建成功；`engines.dsh` 范围通过兼容性检查 |
+
+未做：模型在对话里主动调用工具。测试 profile 没有模型密钥，改为用探针在宿主里直接调用工具，走的是与 agent 循环相同的 `ToolsService.execute`。
+
+### 实测得到的三条事实
+
+1. **`allowBuilds` 的键不是包名**。pnpm 打印的是 `dsh-mathmodel@https://codeload.github.com/<owner>/dsh-mathmodel/tar.gz/<sha>`，必须原样复制；只写包名 pnpm 会提示设置无法识别。换 commit 后键随之变化。
+2. **本地目录安装是链接方式**。本包从自己的目录解析 peer，而不是宿主的实例；pnpm 会就此告警。要验证真实安装形态，用 tarball 或 GitHub。
+3. **`engines.dsh` 与 DSH peer 范围由兼容性检查按运行中的 dsh 版本核对**，不满足时 `add` 直接被拒（实测：npm `latest` 的旧版 `dsh-web-app` 被拒，本包通过）。
+
+## 12. 待定项
 
 | 项 | 状态 |
 |---|---|
-| `engines.dsh` 范围能否通过本机校验 | 未实证，G6 冷装时验证 |
-| G4 真跑（加载、工具被模型调用） | 未执行 |
-| G6 冷装（干净 profile、`allowBuilds` 提示） | 未执行 |
-| GitHub 仓库名 | 待用户确认；建议与包名一致 |
+| 模型主动调用工具的回执 | 未做；需要带模型密钥的 profile |
 | dsh 是否允许 bundle 携带 skill | 未核实；方案不依赖它 |
