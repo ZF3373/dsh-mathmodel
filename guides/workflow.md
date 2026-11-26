@@ -1,28 +1,53 @@
 # 工作流程与目录约定
 
-数学建模竞赛与科研论文写作按六个阶段推进。每个阶段有明确的产物，产物齐了再进下一阶段。阶段的当前进度由产物推导，用 `mma_check` 查看，不要凭印象判断。
+两条流水线，按项目 kind 选择：**竞赛（contest）**四步，**科研（research）**六步。用 `mma_workflow(action="start")` 启动后，步骤时间线由产物推导，关键处设审批门停下来等用户拍板。不启动工作流也能用 `mma_check` 按四阶段口径单独校验。
 
-## 阶段
+## 竞赛流水线（contest）
 
-| 阶段 | 做什么 | 产物 | 齐备标志 |
+| 步骤 | 做什么 | 产物 | 审批门 |
 |---|---|---|---|
-| 1 初始化 | 明确赛事、语言、排版引擎、子问题数 | 项目骨架 | `.mma/project.json` 存在 |
-| 2 赛题分析与建模 | 拆子问题、预检歧义假设、选模型、写公式 | `reports/ANALYSIS_MODELING_REPORT.md` | 报告非空 |
-| 3 编码与图表 | 写可复现的求解代码，跑出结果，画数据图 | `code/`、`results/registry.json`、`figures/` | 脚本、登记、图各至少一个 |
-| 4 论文撰写 | 按章节组织正文，插入图表与公式 | `paper/` | 主文件与至少一节正文存在 |
-| 5 校验 | 修 `mma_check` 报出的 error，再处理 warn | 零 error | error 数为 0 |
-| 6 编译与提交 | 编译 PDF，目检版式，整理提交材料 | PDF 与提交清单 | 不在本插件范围内 |
+| modeling 赛题分析与建模 | 拆子问题、预检歧义假设、选模型、写公式 | `reports/ANALYSIS_MODELING_REPORT.md` 非空 | ✓ 建模思路须用户确认 |
+| coding 编码与图表 | 可复现求解代码，跑结果，画数据图 | 脚本、登记、图各 ≥1 | |
+| writing 论文撰写 | 按章节组织正文，插入图表公式 | 主文件存在且至少一节有正文 | |
+| verify 校验 | 修 `mma_check` 的 error，再处理 warn | error 数为 0 | ✓ 交稿前须用户确认 |
+
+## 科研流水线（research）
+
+| 步骤 | 做什么 | 产物 | 审批门 |
+|---|---|---|---|
+| survey 文献综述 | 检索 arXiv/Google Scholar（模型用 web），登记文献，写结构化综述 | 文献库 ≥1 条 + `reports/LITERATURE_SURVEY.md` | |
+| idea 想法生成 | 从综述缺口提炼研究想法与贡献点 | `reports/IDEA_REPORT.md` | |
+| novelty 新颖性验证 | 逐条核对贡献点与已有工作的差异 | `reports/NOVELTY_REPORT.md` | ✓ 研究方向须用户确认 |
+| experiment 实验闭环 | 计划→代码→审查→运行→结果→消融（见 experiment 规范） | 脚本、登记、图各 ≥1 + `reports/EXPERIMENT_REPORT.md` | ✓ 实验结果须用户确认 |
+| writing 论文撰写 | 按章节组织正文 | 主文件存在且至少一节有正文 | |
+| review 对抗审稿 | 跨模型审稿循环（见 review 规范） | 论文零 error + 审稿 ≥1 轮且最新评分达标 + 无审后改动 | ✓ 提交前须用户确认 |
+
+科研模板下 `mma_check` 的四阶段映射：modeling = survey+idea+novelty，coding = experiment，writing = writing，verify = review。
+
+## 审批门纪律（由用户拍板）
+
+- 审批门处**必须停下来**：向用户汇报本步产物与下一步计划，等用户明确表态。
+- 用户同意 → `mma_workflow(action="approve", decision="approve")`。
+- 用户要改 → `mma_workflow(action="approve", decision="revise", comment=用户原话)`，然后逐条修改，改完产物齐备会再次停在门口等确认。
+- **未取得用户明确同意前不要调用 approve**；comment 原样记录用户的话，不要转述或概括。
+- 面板「流水线」视图的拍板条只是把这两句话预填进会话，决定权始终在用户。
 
 ## 目录
 
 ```
 .
 ├── .mma/project.json              项目配置，由 mma_init 维护
+├── .mma/workflow.json             工作流模板与审批事件，由 mma_workflow 维护
+├── .mma/review.json               对抗审稿轮次，由 mma_review 维护
 ├── .mma/translate.json            翻译工作区，由 mma_translate 维护
 ├── .mma/glossary.json             翻译术语表，由 mma_glossary 维护
 ├── reports/
-│   └── ANALYSIS_MODELING_REPORT.md  建模报告，交给编码阶段实现
-├── code/                          求解代码，每个子问题一个入口
+│   ├── ANALYSIS_MODELING_REPORT.md  竞赛：建模报告
+│   ├── LITERATURE_SURVEY.md         科研：结构化文献综述
+│   ├── IDEA_REPORT.md               科研：研究想法与贡献点
+│   ├── NOVELTY_REPORT.md            科研：新颖性验证
+│   └── EXPERIMENT_REPORT.md         科研：实验报告（计划/环境/结果/消融）
+├── code/                          求解与实验代码，每个子问题一个入口
 ├── results/
 │   └── registry.json              结果登记表，论文数值的唯一事实来源
 ├── figures/                       论文用图，矢量 PDF 优先
@@ -34,19 +59,22 @@
 
 ## 工具使用顺序
 
-1. 开始：`mma_init`，得到骨架与当前阶段。
-2. 进入每个阶段前：`mma_guide` 取该阶段的规范。
-3. 编码阶段：每跑出一个要写进论文的数值，立即 `mma_record` 登记。
-4. 每写完一节、以及交稿前：`mma_check`。先修 error，再处理 warn。
-5. 附加工作流：翻译论文用 `mma_translate` + `mma_glossary` + `mma_check(scope="translate")`；整理文献用 `mma_library` + `mma_check(scope="library")`。规范见 `mma_guide(topic="translation")` 与 `mma_guide(topic="literature")`。
+1. 开始：`mma_init` 建骨架，`mma_workflow(action="start")` 启动流水线。
+2. 进入每个步骤前：`mma_guide` 取对应规范（科研依次取 literature、experiment、review 等）。
+3. 每跑出一个要写进论文的数值，立即 `mma_record` 登记。
+4. 每完成一个步骤：`mma_workflow(action="status")` 看时间线与下一步；审批门处停下来等用户拍板。
+5. 每写完一节、交稿前：`mma_check`，先修 error 再处理 warn。
+6. 科研 review 步骤：`mma_review` 登记跨模型审稿轮次，评分达标且无审后改动才算齐备。
+7. 附加工作流：翻译用 `mma_translate` + `mma_glossary` + `mma_check(scope="translate")`；文献用 `mma_library` + `mma_check(scope="library")`。
 
 ## 硬规则
 
 - 论文里的每个结果数值都必须能在登记表里找到来源。没有登记的数不要写。
 - 数据图放结果章节，流程图与技术路线图放方法章节。
-- 阶段产物不齐不要往下走；缺什么以 `mma_check` 的输出为准。
+- 步骤产物不齐不要往下走；缺什么以 `mma_workflow` / `mma_check` 的输出为准。
 - 摘要最后写。它是全文的浓缩，提前写必然与正文不符。
+- 审批门与审稿是可控性与质量手段，产出仍须人工复核；本工具辅助科研，不代写代投。
 
 ## 任意入口
 
-已经有代码和结果、只想整理成文，或只想检查一篇写好的论文，都可以直接从对应阶段开始；对已有项目先运行一次 `mma_init`，它只补骨架，不覆盖已有文件。
+已经有代码和结果、只想整理成文，或只想检查一篇写好的论文，都可以直接从对应步骤开始；对已有项目先运行一次 `mma_init`，它只补骨架，不覆盖已有文件。不启动工作流时 `mma_check` 按竞赛四阶段口径校验，行为与旧版一致。

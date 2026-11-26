@@ -6,6 +6,8 @@ export type ToolOptions = {
   listLimit: number
   maxIssues: number
   untrackedMinDigits: number
+  maxReviewRounds: number
+  reviewPassScore: number
 }
 
 /** 各工具共用的参数手查。 */

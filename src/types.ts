@@ -143,6 +143,8 @@ export type IssueCode =
   | 'LIT_FILE_MISSING'
   | 'LIT_DUPLICATE'
   | 'LIT_BIB_UNTRACKED'
+  | 'REVIEW_SCORE_DROP'
+  | 'REVIEW_STALE'
 
 export type Issue = {
   code: IssueCode
@@ -165,4 +167,93 @@ export type StageStatus = {
   current: Stage
   passed: boolean
   missing: string[]
+}
+
+// ── 工作流与对抗审稿（0.5.0） ────────────────────────────────────────────────
+
+export type WorkflowTemplate = 'contest' | 'research'
+
+export type WorkflowStepId =
+  | 'modeling'
+  | 'coding'
+  | 'writing'
+  | 'verify'
+  | 'survey'
+  | 'idea'
+  | 'novelty'
+  | 'experiment'
+  | 'review'
+
+export type GateDecision = 'approve' | 'revise'
+
+export type WorkflowDecision = {
+  step: WorkflowStepId
+  decision: GateDecision
+  /** revise 必填：用户的修改意见，原样记录 */
+  comment?: string
+  /** ISO 8601 */
+  at: string
+}
+
+/** `.mma/workflow.json`：模板选择与审批事件。步骤完成度不存这里，由产物推导。 */
+export type WorkflowState = {
+  version: 1
+  template: WorkflowTemplate
+  /** ISO 8601 */
+  startedAt: string
+  decisions: WorkflowDecision[]
+}
+
+export type StepStatus = 'done' | 'active' | 'awaiting-approval' | 'pending'
+
+export type StepRequirement = {
+  step: WorkflowStepId
+  passed: boolean
+  missing: string[]
+}
+
+export type WorkflowStepView = {
+  step: WorkflowStepId
+  title: string
+  status: StepStatus
+  gate: boolean
+  missing: string[]
+  /** 最近一次审批事件（revise 时带用户意见） */
+  decision?: WorkflowDecision
+}
+
+export type WorkflowTimeline = {
+  template: WorkflowTemplate
+  started: boolean
+  complete: boolean
+  /** 第一个未 done 的步骤；complete 时省略 */
+  current?: WorkflowStepId
+  steps: WorkflowStepView[]
+  next: string
+}
+
+export type ReviewIssue = {
+  severity: Severity
+  message: string
+}
+
+export type ReviewRound = {
+  /** 1..maxReviewRounds，按 round upsert */
+  round: number
+  /** 评审者模型名，必须 ≠ executor */
+  reviewer: string
+  /** 执行者模型名 */
+  executor: string
+  /** 0–100 整数 */
+  score: number
+  issues: ReviewIssue[]
+  summary?: string
+  /** ISO 8601 */
+  reviewedAt: string
+}
+
+/** `.mma/review.json`：对抗审稿轮次。 */
+export type ReviewState = {
+  version: 1
+  rounds: ReviewRound[]
 }

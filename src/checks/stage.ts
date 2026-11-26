@@ -17,6 +17,8 @@ export type StageFacts = {
   paperErrors: number
   /** 任一章节已有正文 */
   hasSectionBody: boolean
+  /** 论文源文件的最新修改时间（毫秒）；无论文时为 null。供审后改动检测。 */
+  paperModifiedAt: number | null
 }
 
 function inside(root: string, rel: string): string | null {

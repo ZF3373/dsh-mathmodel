@@ -8,6 +8,8 @@ import { recordTool } from './tools/record.js'
 import { translateTool } from './tools/translate.js'
 import { glossaryTool } from './tools/glossary.js'
 import { libraryTool } from './tools/library.js'
+import { workflowTool } from './tools/workflow.js'
+import { reviewTool } from './tools/review.js'
 import type { ToolOptions } from './tools/shared.js'
 
 export const name = 'mathmodel'
@@ -23,6 +25,8 @@ export function apply(ctx: Context, config: Config) {
     listLimit: config.listLimit,
     maxIssues: config.maxIssues,
     untrackedMinDigits: config.untrackedMinDigits,
+    maxReviewRounds: config.maxReviewRounds,
+    reviewPassScore: config.reviewPassScore,
   }
   ctx.tools.register(initTool(options))
   ctx.tools.register(guideTool(defaultGuidesDir()))
@@ -31,4 +35,6 @@ export function apply(ctx: Context, config: Config) {
   ctx.tools.register(translateTool())
   ctx.tools.register(glossaryTool())
   ctx.tools.register(libraryTool())
+  ctx.tools.register(workflowTool(options))
+  ctx.tools.register(reviewTool(options))
 }

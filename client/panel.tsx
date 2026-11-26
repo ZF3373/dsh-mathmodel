@@ -1138,14 +1138,469 @@ function FileExplorer({ api, projectDirs, onAskAi }: { api: ExplorerApi; project
   )
 }
 
+// ── 流水线视图（0.5.0） ─────────────────────────────────────────────────────
+
+type WorkflowRaw = {
+  template?: unknown
+  decisions?: Array<{ step?: unknown; decision?: unknown; comment?: unknown; at?: unknown }>
+}
+type ReviewRoundRaw = { round?: unknown; reviewer?: unknown; executor?: unknown; score?: unknown; reviewedAt?: unknown }
+type ReviewRaw = { rounds?: ReviewRoundRaw[] }
+
+type PipelineStep = {
+  step: string
+  title: string
+  status: 'done' | 'active' | 'awaiting-approval' | 'pending'
+  gate: boolean
+  missing: string[]
+  comment?: string
+}
+
+type PipelineModel =
+  | { kind: 'no-session' }
+  | { kind: 'no-project'; sessionId: string }
+  | {
+      kind: 'ok'
+      sessionId: string
+      title: string
+      started: boolean
+      template: 'contest' | 'research'
+      steps: PipelineStep[]
+      complete: boolean
+      rounds: { round: number; reviewer: string; executor: string; score: number; reviewedAt: string }[]
+      reviewPassed: boolean
+    }
+
+const STEP_TITLE: Record<string, string> = {
+  modeling: '赛题分析与建模',
+  coding: '编码与图表',
+  writing: '论文撰写',
+  verify: '校验',
+  survey: '文献综述',
+  idea: '想法生成',
+  novelty: '新颖性验证',
+  experiment: '实验闭环',
+  review: '对抗审稿',
+}
+const PIPELINE_STEPS: Record<'contest' | 'research', string[]> = {
+  contest: ['modeling', 'coding', 'writing', 'verify'],
+  research: ['survey', 'idea', 'novelty', 'experiment', 'writing', 'review'],
+}
+const PIPELINE_GATES: Record<'contest' | 'research', string[]> = {
+  contest: ['modeling', 'verify'],
+  research: ['novelty', 'experiment', 'review'],
+}
+/** 面板不知道宿主配置的达标线，按默认 80 展示；精确判定以 mma_review 为准。 */
+const CLIENT_PASS_SCORE = 80
+
+function lastDecision(workflow: WorkflowRaw | null, step: string): { decision: string; comment?: string } | null {
+  const decisions = workflow?.decisions ?? []
+  for (let i = decisions.length - 1; i >= 0; i -= 1) {
+    const item = decisions[i]
+    if (item?.step === step && (item.decision === 'approve' || item.decision === 'revise')) {
+      return { decision: item.decision, ...(typeof item.comment === 'string' ? { comment: item.comment } : {}) }
+    }
+  }
+  return null
+}
+
+/** 与宿主同口径的简化步骤推导：面板只回答「产物在不在」，精确检查以工具为准。 */
+async function loadPipelineModel(ctx: PanelContext, sessionId: string, signal?: AbortSignal): Promise<PipelineModel> {
+  const gateway = ctx.remote.workspaceFiles
+  if (!gateway) return { kind: 'no-project', sessionId }
+  const project = parseProject((await readWhole(gateway, sessionId, '.mma/project.json', signal))?.text ?? null)
+  if (project === null) return { kind: 'no-project', sessionId }
+  const dirs = project.dirs ?? {}
+  const registry = parseEntries((await readWhole(gateway, sessionId, `${dirs.results ?? 'results'}/registry.json`, signal))?.text ?? null)
+  const libraryRaw = await readJson<{ entries?: unknown[] }>(gateway, sessionId, `${dirs.library ?? 'library'}/papers.json`, signal)
+  const libraryTotal = Array.isArray(libraryRaw?.entries) ? libraryRaw.entries.length : 0
+  const workflow = await readJson<WorkflowRaw>(gateway, sessionId, '.mma/workflow.json', signal)
+  const reviewRaw = await readJson<ReviewRaw>(gateway, sessionId, '.mma/review.json', signal)
+  const template: 'contest' | 'research' = workflow?.template === 'research' ? 'research' : workflow?.template === 'contest' ? 'contest' : project.kind === 'contest' ? 'contest' : 'research'
+
+  const reportBytes = (name: string) => statBytes(gateway, sessionId, `${dirs.reports ?? 'reports'}/${name}`, signal)
+  const modelingBytes = await reportBytes('ANALYSIS_MODELING_REPORT.md')
+  const surveyBytes = await reportBytes('LITERATURE_SURVEY.md')
+  const ideaBytes = await reportBytes('IDEA_REPORT.md')
+  const noveltyBytes = await reportBytes('NOVELTY_REPORT.md')
+  const experimentBytes = await reportBytes('EXPERIMENT_REPORT.md')
+  const codeFiles = await countFiles(gateway, sessionId, dirs.code ?? 'code', true, signal)
+  const figureFiles = await countFiles(gateway, sessionId, dirs.figures ?? 'figures', false, signal)
+  const paperMain = typeof project.paperMain === 'string' ? project.paperMain : ''
+  const paperBytes = paperMain.length > 0 ? await statBytes(gateway, sessionId, paperMain, signal) : null
+  const registryCount = registry.entries.length
+
+  const rounds = (reviewRaw?.rounds ?? [])
+    .filter((round): round is ReviewRoundRaw & { round: number; score: number } => typeof round?.round === 'number' && typeof round?.score === 'number')
+    .map((round) => ({
+      round: round.round,
+      score: round.score,
+      reviewer: typeof round.reviewer === 'string' ? round.reviewer : '?',
+      executor: typeof round.executor === 'string' ? round.executor : '?',
+      reviewedAt: typeof round.reviewedAt === 'string' ? round.reviewedAt : '',
+    }))
+    .sort((a, b) => a.round - b.round)
+  const latest = rounds[rounds.length - 1]
+  const reviewPassed = latest !== undefined && latest.score >= CLIENT_PASS_SCORE
+
+  const nonEmpty = (bytes: number | null) => bytes !== null && bytes > 20
+  const doneByStep: Record<string, { done: boolean; missing: string[] }> = {
+    modeling: { done: nonEmpty(modelingBytes), missing: nonEmpty(modelingBytes) ? [] : ['缺建模报告'] },
+    coding: {
+      done: codeFiles > 0 && registryCount > 0 && figureFiles > 0,
+      missing: [`脚本 ${codeFiles}、登记 ${registryCount}、图 ${figureFiles}，各至少一个`],
+    },
+    writing: { done: paperBytes !== null && paperBytes > 0, missing: ['论文主文件不存在或为空'] },
+    verify: { done: false, missing: ['以 mma_check / mma_workflow 的结果为准（面板不重跑检查）'] },
+    survey: {
+      done: libraryTotal > 0 && nonEmpty(surveyBytes),
+      missing: [`文献登记 ${libraryTotal} 条（≥1）${nonEmpty(surveyBytes) ? '' : '、缺 LITERATURE_SURVEY.md'}`],
+    },
+    idea: { done: nonEmpty(ideaBytes), missing: ['缺 IDEA_REPORT.md'] },
+    novelty: { done: nonEmpty(noveltyBytes), missing: ['缺 NOVELTY_REPORT.md'] },
+    experiment: {
+      done: codeFiles > 0 && registryCount > 0 && figureFiles > 0 && nonEmpty(experimentBytes),
+      missing: [`脚本 ${codeFiles}、登记 ${registryCount}、图 ${figureFiles}，各至少一个${nonEmpty(experimentBytes) ? '' : '、缺 EXPERIMENT_REPORT.md'}`],
+    },
+    review: {
+      done: reviewPassed,
+      missing: latest === undefined ? ['还没有审稿轮次（mma_review）'] : [`最新评分 ${latest.score}，达标线 ${CLIENT_PASS_SCORE}`],
+    },
+  }
+
+  const gates = PIPELINE_GATES[template]
+  const steps: PipelineStep[] = []
+  let halted = false
+  for (const step of PIPELINE_STEPS[template]) {
+    const facts = doneByStep[step] ?? { done: false, missing: [] }
+    const gate = gates.includes(step)
+    const decision = lastDecision(workflow, step)
+    let status: PipelineStep['status']
+    if (halted) status = 'pending'
+    else if (!facts.done) {
+      status = 'active'
+      halted = true
+    } else if (gate && workflow !== null && decision?.decision !== 'approve') {
+      status = 'awaiting-approval'
+      halted = true
+    } else status = 'done'
+    steps.push({
+      step,
+      title: STEP_TITLE[step] ?? step,
+      status,
+      gate,
+      missing: facts.done ? [] : facts.missing,
+      ...(status === 'awaiting-approval' && decision?.comment !== undefined ? { comment: decision.comment } : {}),
+    })
+  }
+
+  return {
+    kind: 'ok',
+    sessionId,
+    title: project.title ?? '未命名项目',
+    started: workflow !== null,
+    template,
+    steps,
+    complete: steps.every((step) => step.status === 'done'),
+    rounds,
+    reviewPassed,
+  }
+}
+
+const STEP_STATUS_LABEL: Record<PipelineStep['status'], string> = {
+  done: '完成',
+  active: '进行中',
+  'awaiting-approval': '等你拍板',
+  pending: '未开始',
+}
+const STEP_STATUS_COLOR: Record<PipelineStep['status'], string> = {
+  done: '#2e9e5b',
+  active: '#4a8fd4',
+  'awaiting-approval': '#d4a017',
+  pending: 'rgba(127,127,127,0.55)',
+}
+
+function PipelinePanel({ model, api }: { model: PipelineModel; api: PanelApi }) {
+  if (model.kind === 'no-session') {
+    return <div style={{ padding: 24, fontSize: 13, opacity: 0.7 }}>还没有可用的会话。先新建一个以项目目录为工作区的会话。</div>
+  }
+  if (model.kind === 'no-project') {
+    return (
+      <div style={{ padding: 24, fontSize: 13, opacity: 0.7 }}>
+        当前会话的工作区里没有 <code>.mma/project.json</code>。先初始化项目再启动流水线。
+        <div style={{ marginTop: 16 }}>
+          <ActionButton label="在会话中初始化项目" primary onClick={api.startInit} />
+        </div>
+      </div>
+    )
+  }
+
+  const awaiting = model.steps.find((step) => step.status === 'awaiting-approval')
+  return (
+    <div style={{ padding: '12px 16px', fontSize: 13, maxWidth: 900 }}>
+      <div style={{ display: 'flex', alignItems: 'baseline', gap: 12, flexWrap: 'wrap', marginBottom: 12 }}>
+        <h2 style={{ fontSize: 17, margin: 0 }}>{model.title}</h2>
+        <span style={{ border: '1px solid rgba(127,127,127,0.4)', borderRadius: 999, padding: '1px 9px', fontSize: 11 }}>
+          {model.template === 'contest' ? '竞赛流水线' : '科研流水线'}
+        </span>
+        {!model.started && <span style={mutedStyle}>未启动（预览）</span>}
+      </div>
+
+      {!model.started && (
+        <div style={{ ...cardStyle, borderColor: 'rgba(212,160,23,0.6)' }}>
+          <p style={titleStyle}>启动工作流</p>
+          <p style={{ margin: '0 0 10px', fontSize: 12, opacity: 0.75 }}>
+            启动后按步骤推进，关键处停下来等你拍板；审批与审稿轮次会记录在项目里。
+          </p>
+          <ActionButton label="在会话中启动工作流" primary onClick={api.startWorkflow} />
+        </div>
+      )}
+
+      {awaiting !== undefined && (
+        <div style={{ ...cardStyle, borderColor: 'rgba(212,160,23,0.6)', background: 'rgba(212,160,23,0.08)' }}>
+          <p style={titleStyle}>等你拍板：{awaiting.title}</p>
+          {awaiting.comment !== undefined && (
+            <p style={{ margin: '0 0 8px', fontSize: 12 }}>上次修改意见：{awaiting.comment}</p>
+          )}
+          <p style={{ margin: '0 0 10px', fontSize: 12, opacity: 0.75 }}>
+            产物已齐备。确认通过就继续下一步；要改就把意见交给 agent 记录并逐条修改。
+          </p>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <ActionButton label="确认继续" primary onClick={() => api.approveGate(awaiting.title)} />
+            <ActionButton label="提交修改意见" onClick={() => api.reviseGate(awaiting.title)} />
+          </div>
+        </div>
+      )}
+
+      <div style={cardStyle}>
+        <p style={titleStyle}>步骤时间线</p>
+        {model.steps.map((step, index) => (
+          <div key={step.step} style={{ display: 'flex', gap: 10, padding: '6px 0', borderTop: index > 0 ? '1px solid rgba(127,127,127,0.15)' : 'none' }}>
+            <span style={{ width: 10, height: 10, borderRadius: 5, background: STEP_STATUS_COLOR[step.status], display: 'inline-block', marginTop: 4, flexShrink: 0 }} />
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' }}>
+                <span style={{ fontWeight: 600 }}>{index + 1}. {step.title}</span>
+                {step.gate && <span style={{ fontSize: 10, border: '1px solid rgba(212,160,23,0.6)', borderRadius: 999, padding: '0 6px', color: '#d4a017' }}>审批门</span>}
+                <span style={{ fontSize: 11, color: STEP_STATUS_COLOR[step.status] }}>{STEP_STATUS_LABEL[step.status]}</span>
+              </div>
+              {step.missing.length > 0 && <div style={{ ...mutedStyle, marginTop: 2 }}>{step.missing.join('；')}</div>}
+              {step.comment !== undefined && <div style={{ fontSize: 12, marginTop: 2, color: '#d4a017' }}>修改意见：{step.comment}</div>}
+            </div>
+          </div>
+        ))}
+        <div style={{ marginTop: 10 }}>
+          <ActionButton label="在会话中查看精确进度" small onClick={api.startCheck} />
+        </div>
+      </div>
+
+      <div style={cardStyle}>
+        <p style={titleStyle}>对抗审稿{model.rounds.length > 0 ? `（${model.rounds.length} 轮${model.reviewPassed ? '，已达标' : ''}）` : ''}</p>
+        {model.rounds.length === 0 ? (
+          <p style={mutedStyle}>还没有审稿轮次。科研流水线的 review 步骤需要跨模型审稿达标。</p>
+        ) : (
+          <div>
+            {model.rounds.map((round, index) => {
+              const previous = model.rounds[index - 1]
+              const trend = previous === undefined ? '' : round.score > previous.score ? ' ▲' : round.score < previous.score ? ' ▼' : ' ─'
+              return (
+                <div key={round.round} style={{ ...rowStyle, fontSize: 12 }}>
+                  <span style={monoStyle}>第 {round.round} 轮</span>
+                  <span style={{ fontWeight: 600 }}>{round.score} 分{trend}</span>
+                  <span style={mutedStyle}>评审 {round.reviewer} / 执行 {round.executor}</span>
+                </div>
+              )
+            })}
+          </div>
+        )}
+        <div style={{ marginTop: 10 }}>
+          <ActionButton label="发起下一轮审稿" primary onClick={api.startReview} />
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ── 图表库视图（0.5.0） ─────────────────────────────────────────────────────
+
+type FigureItem = { path: string; kind: 'image' | 'pdf' | 'other' }
+
+const FIGURE_IMAGE_EXT = /\.(png|jpe?g|gif|webp|svg)$/i
+const FIGURE_BUDGET = 100
+
+async function listFigures(gateway: WorkspaceFilesGateway, sessionId: string, project: ProjectConfig, signal?: AbortSignal): Promise<FigureItem[]> {
+  const dir = project.dirs?.figures ?? 'figures'
+  const items: FigureItem[] = []
+  let budget = FIGURE_BUDGET
+  const walk = async (path: string, depth: number): Promise<void> => {
+    if (depth > 2 || budget <= 0) return
+    const listing = await settle(() => gateway.list(sessionId, path, signal))
+    for (const entry of listing?.entries ?? []) {
+      if (budget <= 0) return
+      const name = typeof entry?.name === 'string' ? entry.name : ''
+      if (name.length === 0) continue
+      const childPath = path.length > 0 ? `${path}/${name}` : name
+      if (entry?.type === 'directory') {
+        budget -= 1
+        await walk(childPath, depth + 1)
+      } else {
+        budget -= 1
+        const kind: FigureItem['kind'] = FIGURE_IMAGE_EXT.test(name) ? 'image' : /\.pdf$/i.test(name) ? 'pdf' : 'other'
+        items.push({ path: childPath, kind })
+      }
+    }
+  }
+  await walk(dir, 1)
+  items.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+  return items
+}
+
+/** 缩略图卡片：自己加载图片二进制，卸载时释放 blob URL。 */
+function FigureCard({ item, api, onOpen, onAskAi, onReplan }: {
+  item: FigureItem
+  api: ExplorerApi
+  onOpen: (item: FigureItem, url: string) => void
+  onAskAi: (path: string) => void
+  onReplan: (path: string) => void
+}) {
+  const [url, setUrl] = React.useState<string | null>(null)
+  const [failed, setFailed] = React.useState(false)
+
+  React.useEffect(() => {
+    if (item.kind !== 'image') return undefined
+    let alive = true
+    let created: string | null = null
+    api
+      .readBinary(item.path, 8 * 1024 * 1024)
+      .then((result) => {
+        if (!alive) return
+        if (result === null || result.data.byteLength === 0) {
+          setFailed(true)
+          return
+        }
+        created = URL.createObjectURL(new Blob([result.data as unknown as BlobPart], { type: 'image/png' }))
+        setUrl(created)
+      })
+      .catch(() => alive && setFailed(true))
+    return () => {
+      alive = false
+      if (created !== null) URL.revokeObjectURL(created)
+    }
+  }, [api, item.path, item.kind])
+
+  return (
+    <div style={{ border: '1px solid rgba(127,127,127,0.3)', borderRadius: 10, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
+      <div
+        onClick={() => url !== null && onOpen(item, url)}
+        style={{ height: 140, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(127,127,127,0.08)', cursor: url !== null ? 'zoom-in' : 'default', overflow: 'hidden' }}
+        title={item.path}
+      >
+        {item.kind === 'image' && url !== null && <img src={url} alt={basename(item.path)} style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} />}
+        {item.kind === 'image' && url === null && <span style={mutedStyle}>{failed ? '读取失败' : '加载中…'}</span>}
+        {item.kind === 'pdf' && <span style={{ fontSize: 12, opacity: 0.7 }}>PDF 图</span>}
+        {item.kind === 'other' && <span style={mutedStyle}>{basename(item.path)}</span>}
+      </div>
+      <div style={{ padding: '6px 8px', display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <span style={{ ...monoStyle, fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={item.path}>{basename(item.path)}</span>
+        <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+          {item.kind === 'image' && <ActionButton label="换画法" primary small onClick={() => onReplan(item.path)} />}
+          <ActionButton label="让 AI 处理" small onClick={() => onAskAi(item.path)} />
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function FiguresPanel({ explorer, load, onAskAi, onReplan }: {
+  explorer: ExplorerApi
+  load: (signal?: AbortSignal) => Promise<{ sessionId: string; items: FigureItem[] } | null>
+  onAskAi: (path: string) => void
+  onReplan: (path: string) => void
+}) {
+  const [items, setItems] = React.useState<FigureItem[] | null>(null)
+  const [lightbox, setLightbox] = React.useState<{ item: FigureItem; url: string } | null>(null)
+  const [scale, setScale] = React.useState(1)
+  const [tick, setTick] = React.useState(0)
+
+  React.useEffect(() => {
+    let alive = true
+    load()
+      .then((result) => alive && setItems(result?.items ?? []))
+      .catch(() => alive && setItems([]))
+    return () => {
+      alive = false
+    }
+  }, [load, tick])
+
+  const images = items?.filter((item) => item.kind === 'image') ?? []
+  const others = items?.filter((item) => item.kind !== 'image') ?? []
+
+  return (
+    <div style={{ flex: 1, overflowY: 'auto', padding: '12px 16px' }}>
+      <div style={{ display: 'flex', alignItems: 'baseline', gap: 12, marginBottom: 12 }}>
+        <span style={{ fontSize: 14, fontWeight: 600 }}>图表库</span>
+        <span style={mutedStyle}>{items === null ? '读取中…' : `${images.length} 张图`}</span>
+        <span style={{ flex: 1 }} />
+        <span onClick={() => setTick((value) => value + 1)} style={{ ...mutedStyle, cursor: 'pointer' }}>刷新</span>
+      </div>
+      {items !== null && images.length === 0 && others.length === 0 && (
+        <p style={mutedStyle}>figures/ 下还没有图。编码阶段产出的图会集中显示在这里。</p>
+      )}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))', gap: 12 }}>
+        {images.map((item) => (
+          <FigureCard key={item.path} item={item} api={explorer} onOpen={(opened, url) => { setLightbox({ item: opened, url }); setScale(1) }} onAskAi={onAskAi} onReplan={onReplan} />
+        ))}
+      </div>
+      {others.length > 0 && (
+        <div style={{ marginTop: 16 }}>
+          <p style={titleStyle}>矢量图与其他文件</p>
+          {others.map((item) => (
+            <div key={item.path} style={{ ...rowStyle, fontSize: 12 }}>
+              <span style={monoStyle}>{item.path}</span>
+              <ActionButton label="让 AI 处理" small onClick={() => onAskAi(item.path)} />
+            </div>
+          ))}
+        </div>
+      )}
+      {lightbox !== null && (
+        <div
+          onClick={() => setLightbox(null)}
+          style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: 24 }}
+        >
+          <div onClick={(event) => event.stopPropagation()} style={{ display: 'flex', flexDirection: 'column', gap: 10, maxWidth: '90%', maxHeight: '90%' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: '#fff', flexWrap: 'wrap' }}>
+              <span style={monoStyle}>{lightbox.item.path}</span>
+              <span style={{ flex: 1 }} />
+              <ActionButton label="−" small onClick={() => setScale((value) => Math.max(0.25, value - 0.25))} />
+              <span style={{ fontSize: 11 }}>{Math.round(scale * 100)}%</span>
+              <ActionButton label="＋" small onClick={() => setScale((value) => Math.min(4, value + 0.25))} />
+              <ActionButton label="换画法" primary small onClick={() => onReplan(lightbox.item.path)} />
+              <ActionButton label="关闭" small onClick={() => setLightbox(null)} />
+            </div>
+            <div style={{ overflow: 'auto', display: 'flex', justifyContent: 'center' }}>
+              <img src={lightbox.url} alt={basename(lightbox.item.path)} style={{ width: `${100 * scale}%`, maxWidth: 'none', borderRadius: 6 }} />
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
 // ── 面板外壳 ────────────────────────────────────────────────────────────────
 
 type PanelApi = {
   overview: () => Promise<PanelModel>
+  pipeline: () => Promise<PipelineModel>
+  figures: (signal?: AbortSignal) => Promise<{ sessionId: string; items: FigureItem[] } | null>
   explorer: ExplorerApi
   startInit: () => void
   startCheck: () => void
   startTranslate: () => void
+  startWorkflow: () => void
+  approveGate: (title: string) => void
+  reviseGate: (title: string) => void
+  startReview: () => void
+  replanFigure: (path: string) => void
 }
 
 function PanelIcon() {
@@ -1159,8 +1614,9 @@ function PanelIcon() {
 }
 
 function MathModelPanel(props: { api: PanelApi }) {
-  const [view, setView] = React.useState<'files' | 'overview'>('files')
+  const [view, setView] = React.useState<'files' | 'pipeline' | 'figures' | 'overview'>('files')
   const [model, setModel] = React.useState<PanelModel | null>(null)
+  const [pipeline, setPipeline] = React.useState<PipelineModel | null>(null)
   const [error, setError] = React.useState<string | null>(null)
   const sessionId = React.useMemo(() => props.api.explorer.session(), [props.api])
   const projectDirs = model?.kind === 'ok' ? model.project.dirs : undefined
@@ -1175,9 +1631,23 @@ function MathModelPanel(props: { api: PanelApi }) {
       .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)))
   }, [props.api])
 
+  const reloadPipeline = React.useCallback(() => {
+    props.api
+      .pipeline()
+      .then((loaded) => {
+        setPipeline(loaded)
+        setError(null)
+      })
+      .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)))
+  }, [props.api])
+
   React.useEffect(() => {
     reloadOverview()
   }, [reloadOverview])
+
+  React.useEffect(() => {
+    if (view === 'pipeline') reloadPipeline()
+  }, [reloadPipeline, view])
 
   // 会话切换轮询：主列换会话后 5 秒内跟随（explorer 自己监听 sessionId 变化重载树）。
   const [, setSessionTick] = React.useState(0)
@@ -1185,9 +1655,10 @@ function MathModelPanel(props: { api: PanelApi }) {
     const timer = window.setInterval(() => {
       setSessionTick((tick) => tick + 1)
       if (view === 'overview') reloadOverview()
+      if (view === 'pipeline') reloadPipeline()
     }, 5000)
     return () => window.clearInterval(timer)
-  }, [reloadOverview, view])
+  }, [reloadOverview, reloadPipeline, view])
 
   const stageStrip =
     model?.kind === 'ok' ? (
@@ -1201,13 +1672,14 @@ function MathModelPanel(props: { api: PanelApi }) {
       </span>
     ) : null
 
+  const VIEW_LABEL = { files: '文件', pipeline: '流水线', figures: '图表库', overview: '总览' } as const
   const header = (
     <div style={{ display: 'flex', alignItems: 'center', padding: '8px 14px', borderBottom: '1px solid rgba(127,127,127,0.25)', flexWrap: 'wrap' }}>
       <span style={{ fontSize: 14, fontWeight: 600 }}>数模论文</span>
       {stageStrip}
       <span style={{ flex: 1 }} />
       <span style={{ display: 'inline-flex', gap: 2, border: '1px solid rgba(127,127,127,0.35)', borderRadius: 8, overflow: 'hidden' }}>
-        {(['files', 'overview'] as const).map((name) => (
+        {(['files', 'pipeline', 'figures', 'overview'] as const).map((name) => (
           <span
             key={name}
             onClick={() => setView(name)}
@@ -1218,7 +1690,7 @@ function MathModelPanel(props: { api: PanelApi }) {
               background: view === name ? 'rgba(127,127,127,0.16)' : 'transparent',
             }}
           >
-            {name === 'files' ? '文件' : '总览'}
+            {VIEW_LABEL[name]}
           </span>
         ))}
       </span>
@@ -1230,6 +1702,17 @@ function MathModelPanel(props: { api: PanelApi }) {
     body = <div style={{ padding: 24, fontSize: 13, color: '#c25e5e' }}>面板加载失败：{error}</div>
   } else if (view === 'files') {
     body = <FileExplorer api={props.api.explorer} projectDirs={projectDirs} onAskAi={props.api.explorer.askAi} />
+  } else if (view === 'figures') {
+    body = (
+      <FiguresPanel
+        explorer={props.api.explorer}
+        load={props.api.figures}
+        onAskAi={props.api.explorer.askAi}
+        onReplan={props.api.replanFigure}
+      />
+    )
+  } else if (view === 'pipeline') {
+    body = pipeline === null ? <div style={{ padding: 24, fontSize: 13, opacity: 0.6 }}>正在读取流水线…</div> : <PipelinePanel model={pipeline} api={props.api} />
   } else if (model === null) {
     body = <div style={{ padding: 24, fontSize: 13, opacity: 0.6 }}>正在读取项目状态…</div>
   } else {
@@ -1305,6 +1788,19 @@ export function* apply(ctx: PanelContext): Generator<unknown, void, unknown> {
       if (sessionId === null) return Promise.resolve({ kind: 'no-session' } as PanelModel)
       return loadPanelModel(ctx, sessionId)
     },
+    pipeline: () => {
+      const sessionId = currentSessionId(ctx.sessions)
+      if (sessionId === null) return Promise.resolve({ kind: 'no-session' } as PipelineModel)
+      return loadPipelineModel(ctx, sessionId)
+    },
+    figures: async (signal?: AbortSignal) => {
+      const sessionId = currentSessionId(ctx.sessions)
+      const gateway = ctx.remote.workspaceFiles
+      if (sessionId === null || gateway === undefined) return null
+      const project = await loadProjectForSession(gateway, sessionId, signal)
+      if (project === null) return { sessionId, items: [] }
+      return { sessionId, items: await listFigures(gateway, sessionId, project, signal) }
+    },
     explorer,
     startInit: () => {
       ctx.uiWorkspace.startSession(undefined, {
@@ -1323,6 +1819,46 @@ export function* apply(ctx: PanelContext): Generator<unknown, void, unknown> {
         prompt:
           '继续翻译工作区：先调用 mma_translate 查看进度与下一个未译章节的段落计划，按计划继续翻译，' +
           '译完一批用 mma_check(scope="translate") 检查并修复。',
+        whenDraftExists: 'append',
+      })
+    },
+    startWorkflow: () => {
+      ctx.uiWorkspace.startSession(undefined, {
+        prompt:
+          '调用 mma_workflow(action="start") 为当前项目启动工作流（竞赛项目用 contest 模板，科研项目用 research 模板），' +
+          '然后汇报步骤时间线与第一步要做什么。',
+        whenDraftExists: 'append',
+      })
+    },
+    approveGate: (title: string) => {
+      ctx.uiWorkspace.startSession(undefined, {
+        prompt: `我确认通过「${title}」这一步。请调用 mma_workflow(action="approve", decision="approve") 记录，然后继续下一步。`,
+        whenDraftExists: 'append',
+      })
+    },
+    reviseGate: (title: string) => {
+      ctx.uiWorkspace.startSession(undefined, {
+        prompt:
+          `我对「${title}」这一步有修改意见。请先问我具体意见，再调用 mma_workflow(action="approve", decision="revise", comment=我的原话) 记录，` +
+          '然后逐条修改；改完产物齐备会再次停在审批门等我确认。',
+        whenDraftExists: 'append',
+      })
+    },
+    startReview: () => {
+      ctx.uiWorkspace.startSession(undefined, {
+        prompt:
+          '发起下一轮对抗审稿：先取 mma_guide(topic="review") 的 rubric，提示我在宿主里切换到与执行者不同的模型担任评审者，' +
+          '逐维度打分并列问题，然后用 mma_review(action="record") 登记；评分未达标就切回执行者按 issues 逐条修改后再审。',
+        whenDraftExists: 'append',
+      })
+    },
+    replanFigure: (path: string) => {
+      ctx.uiWorkspace.startSession(undefined, {
+        prompt:
+          `这是论文里的图「${path}」。请先查看它和产生它的绘图代码：` +
+          '1) 指出当前画法哪里不够（图表类型、配色、坐标轴、图例、信息密度）；' +
+          '2) 给出更合适的画法并说明理由；' +
+          '3) 等我确认后再修改代码重新生成，替换后运行 mma_check。未经我确认不要直接改图。',
         whenDraftExists: 'append',
       })
     },

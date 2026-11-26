@@ -1,5 +1,5 @@
 import { resolve } from 'node:path'
-import { readFile, readdir, mkdir, writeFile } from 'node:fs/promises'
+import { readFile, readdir, mkdir, writeFile, stat } from 'node:fs/promises'
 import { toIoError } from './errors.js'
 
 /** 读文本文件；不存在返回 null，其余失败转为本包的 IO 错误。 */
@@ -36,6 +36,18 @@ export async function isNonEmptyFile(path: string, what: string, signal?: AbortS
     const code = (error as NodeJS.ErrnoException).code
     if (code === 'ENOENT') return false
     if (code === 'EISDIR') return false
+    throw toIoError(error, what, path)
+  }
+}
+
+/** 文件最新修改时间（毫秒）；不存在返回 null。stat 不接受 signal，只在入口处响应取消。 */
+export async function modifiedTime(path: string, what: string, signal?: AbortSignal): Promise<number | null> {
+  signal?.throwIfAborted()
+  try {
+    const info = await stat(path)
+    return info.mtimeMs
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
     throw toIoError(error, what, path)
   }
 }

@@ -17,7 +17,7 @@ export function guideTool(guidesDir: string): ToolDefinition {
         'workflow=流程与目录约定；problem-analysis=赛题解读与子问题拆解；modeling=按题型选模型；' +
         'coding=代码组织与结果登记；figure=图表与公式规范；result-analysis=灵敏度与误差分析；' +
         'paper-structure=论文章节组织；writing=学术表达与润色；references=引用规范；' +
-        'translation=论文翻译；literature=文献整理',
+        'translation=论文翻译；literature=文献整理；review=跨模型对抗审稿；experiment=实验闭环与消融',
       },
     },
     output: {

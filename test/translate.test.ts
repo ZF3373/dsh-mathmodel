@@ -14,7 +14,7 @@ import { adapterFor } from '../src/paper/adapters.js'
 import { normalizeTitle } from '../src/library/registry.js'
 import { withTempDir } from './helpers.js'
 
-const OPTIONS = { valueMatchDigits: 4, listLimit: 6, maxIssues: 200, untrackedMinDigits: 5 }
+const OPTIONS = { valueMatchDigits: 4, listLimit: 6, maxIssues: 200, untrackedMinDigits: 5, maxReviewRounds: 4, reviewPassScore: 80 }
 const exec = () => ({ signal: new AbortController().signal })
 
 function run<A, R>(tool: ToolDefinition): (args: A, exec: { signal: AbortSignal }) => Promise<R> {

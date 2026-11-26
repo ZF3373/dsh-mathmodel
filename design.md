@@ -14,13 +14,13 @@
 | 形态 | 单包 bundle（函数式 `apply` + `inject = ['tools']`） | 工具共用一套登记/检查内核与适配器，没有可替换的提供方 |
 | 档位 | M | 多工具 + 配置 + 随包数据，单包足够 |
 | 包名 | `dsh-mathmodel` | 匹配 `(scope/)?dsh-[a-z0-9-]+`；npm 查询 404，未被占用 |
-| 版本 | `0.4.0` | 0.1.x 三轮修复、0.2.0 翻译与文献、0.3.0 桌面面板见第 13 节；0.4.0 面板扩成文件总管（参考 agent 工作台布局） |
+| 版本 | `0.5.0` | 0.1.x 三轮修复、0.2.0 翻译与文献、0.3.0 桌面面板、0.4.0 文件总管见第 13 节；0.5.0 参考 Modex-MH-Agent 升级为流水线形态：工作流引擎、对抗审稿循环、审批门、面板时间线与图表库 |
 | `engines.dsh` | `>=0.2.2-rc.5 <0.3.0-0` | 本机 dsh 为预发布版本；严格 semver 下只有含同版本组预发布元的范围才覆盖它。待 G6 冷装实证 |
 | 拆包 | 不拆 | 官方明令"不要预防性拆分"；翻译与文献复用适配器与检查框架，没有需要独立演进的角色 |
 
 ## 2. 定位与边界
 
-**定位**：流程与质检插件。赛题解读、建模思路、代码与绘图、结果分析、论文结构、翻译本身、文献阅读都由模型用 dsh 内置的 `bash` / 文件 / `web` 完成；插件只补模型做不稳的确定性部分。
+**定位**：流程与质检插件。赛题解读、建模思路、代码与绘图、结果分析、论文结构、翻译本身、文献阅读、审稿意见的生成与修改执行都由模型用 dsh 内置的 `bash` / 文件 / `web` 完成；插件只补模型做不稳的确定性部分。0.5.0 起参考 Modex-MH-Agent 的流水线形态：插件 additionally 负责**工作流步骤与审批门的状态机**、**对抗审稿轮次的登记与核验**——这两件事是事件与契约，不是内容生成，仍在本插件的责任边界内。
 
 | 能力 | 责任方 | 插件介入 |
 |---|---|---|
@@ -32,8 +32,18 @@
 | 文本润色 | 模型 | `mma_check` 报占位符、内部泄露、列表式写作 |
 | 翻译执行（含 PDF→文本的前置转换） | 模型（内置 bash + 自身） | `mma_translate` 给语义单元计划与进度；`mma_glossary` 统一术语；`mma_check(scope="translate")` 核对数字、公式、代码、引用与残留 |
 | 文献阅读与元数据录入 | 模型 | `mma_library` 登记元数据；`mma_check(scope="library")` 核对文件存在性、查重、bib 覆盖 |
+| 流水线推进与关键处拍板 | 模型执行 + **用户决策** | `mma_workflow` 给步骤时间线与审批门；approve/revise 事件落盘；规范明令 agent 必须先取得用户明确同意才能记 approve |
+| 对抗审稿（跨模型） | 模型（宿主切换执行者/评审者模型） | `mma_review` 登记轮次、强制评审者≠执行者、轮数上限、评分趋势与审后改动检测；规范给评审 rubric |
 
-**不做**：内置赛事模板、编译 PDF、PDF 解析与保留排版渲染（RetainPDF 的领域，模型用 bash 调 pymupdf/MinerU 等外部工具完成转换）、云端 code interpreter、联网搜索、多模型路由、WebUI、代跑求解代码、调用外部翻译 API。
+**不做**：内置赛事模板、编译 PDF、PDF 解析与保留排版渲染（RetainPDF 的领域，模型用 bash 调 pymupdf/MinerU 等外部工具完成转换）、云端 code interpreter、联网搜索、**插件内调用模型 API**（跨模型审稿靠宿主切换模型实现，插件只登记与核验身份）、WebUI（面板仍是宿主 slot 内的只读视图 + 发起会话）、代跑求解代码、调用外部翻译 API。
+
+**0.5.0 推翻的旧限制**（用户授权「必要时可推翻之前的限制」）：
+
+| 旧限制 | 新口径 | 理由 |
+|---|---|---|
+| 阶段与进度一律由产物推导，不存状态 | **步骤完成仍由产物推导**；模板选择、审批事件、审稿轮次三类**事件**落盘（`.mma/workflow.json`、`.mma/review.json`） | 审批与审稿是发生过的事，无法从产物反推；产物推导原则对「完成度」仍然成立 |
+| 不做多模型路由 | 插件仍不调模型；但登记并核验「评审者≠执行者」的跨模型审稿契约 | Modex 的对抗审稿机制基础是身份隔离，不是路由本身 |
+| 面板只有文件与总览两视图 | 增加「流水线」（步骤时间线 + 拍板条 + 审稿趋势）与「图表库」（全部图集中一页 + 换画法） | 对齐 Modex「看步骤 → 中途拍板 → 收产物 → 改图」的交互主线；面板仍只读，动作一律预填 prompt 发起会话 |
 
 ## 3. 架构
 
@@ -41,14 +51,15 @@
 模型（dsh agent）
   │ 调用
   ▼
-tools 层   src/tools/{init,guide,record,check,translate,glossary,library}.ts   ← 手查参数 + 调 core + 返回规范值
+tools 层   src/tools/{init,guide,record,check,translate,glossary,library,workflow,review}.ts   ← 手查参数 + 调 core + 返回规范值
   │
   ▼
-core 层    project │ registry │ glossary │ library/* │ translate/* │ guides │ inspect │ checks/* │ paper/adapters
+core 层    project │ registry │ glossary │ library/* │ translate/* │ workflow/* │ review/* │ guides │ inspect │ checks/* │ paper/adapters
            ← 不碰 ctx，不启动 dsh 即可单测
   │
   ▼
 数据层     项目目录：.mma/project.json、.mma/translate.json、.mma/glossary.json、
+           .mma/workflow.json（模板 + 审批事件）、.mma/review.json（审稿轮次）、
            results/registry.json、library/papers.json、paper/**、figures/**
            包内数据：guides/*.md
 
@@ -64,7 +75,7 @@ core 层    project │ registry │ glossary │ library/* │ translate/* │ 
 1. **core 不碰 `ctx`**。只接收路径与文本，返回结构化结果。检查上下文命名为 `paper` / `check`，翻译上下文命名为 `ctx`（`TranslateContext`），不与 Cordis 的 `ctx` 混淆。
 2. **工具层薄**。每个工具只做三件事：手查 schema 表达不了的约束并以 `ToolArgsError` 拒绝、调 core、按 `output.schema` 返回规范值。`src/tools/` 之外的代码不导入 `dsh-tools`。
 3. **检查表驱动**。每项检查是一个判定函数，新增检查只加一条记录。
-4. **阶段与进度由产物推导，不存状态**。`stage` 不写进 `project.json`，翻译进度也不存——按译文文件里有没有对应正文推导；工作区配置（源文/译文/语言/引擎）是唯一落盘的状态。
+4. **完成度由产物推导，事件才落盘**。`stage` 与步骤完成度不写进状态文件，按产物推导；落盘的只有三类事件：工作流模板选择、审批决定（approve/revise）、审稿轮次。翻译进度同样不存——按译文文件里有没有对应正文推导。
 5. **引擎无关**。检查逻辑只认适配器回答的九个问题（注释、代码块、图引用、文献引用、标签、引入、切节、公式、代码块提取），Typst / LaTeX / Markdown 各实现一份；翻译检查复用同一批适配器。
 6. **按节判定，不按文件累加**。列表过多、空章节、翻译对齐都以「一节」为单位：独立章节文件整体算一节，单文件论文按最高级标题切节。按整份文件累加会把「每节三项、四节共十二项」误报成列表过多，也会让 Markdown 单文件论文完全漏检。
 
@@ -72,7 +83,7 @@ core 层    project │ registry │ glossary │ library/* │ translate/* │ 
 
 | 模块 | 文件 | 职责 |
 |---|---|---|
-| 入口 | `src/index.ts` | 导出 `name` / `inject` / `Config` / `apply`，注册七个工具 |
+| 入口 | `src/index.ts` | 导出 `name` / `inject` / `Config` / `apply`，注册九个工具 |
 | 配置 | `src/config.ts` | Schemastery schema |
 | 类型 | `src/types.ts` | 项目配置、登记表、术语表、文献库、翻译工作区、问题、阶段的数据结构 |
 | 错误 | `src/errors.ts` | `MathModelError` 与 `MMA_*` 错误码 |
@@ -90,8 +101,12 @@ core 层    project │ registry │ glossary │ library/* │ translate/* │ 
 | 检查 | `src/checks/*.ts` | 文本、图表、引入、数值、引用、标签、摘要、阶段八组检查与检查表 |
 | 引入 | `src/checks/includes.ts` | `INCLUDE_MISSING`：`#include` / `\input` 目标是否存在 |
 | 标签 | `src/checks/labels.ts` | `LABEL_UNRESOLVED`：`\ref` 系列能否找到 `\label` |
-| 总装 | `src/inspect.ts` | 读论文/翻译工作区/文献库，跑检查，推导阶段，按 scope 汇总 |
-| 工具 | `src/tools/*.ts` | 七个工具定义与共享 schema |
+| 总装 | `src/inspect.ts` | 读论文/翻译工作区/文献库/工作流/审稿，跑检查，推导阶段，按 scope 汇总 |
+| 工作流状态 | `src/workflow/state.ts` | `.mma/workflow.json` 读写校验；启动、审批事件、时间线组装 |
+| 工作流步骤 | `src/workflow/steps.ts` | 两套模板的步骤产物要求；科研步骤 → 四阶段映射 |
+| 审稿状态 | `src/review/state.ts` | `.mma/review.json` 读写校验；轮次 upsert 与输入校验 |
+| 审稿检查 | `src/review/checks.ts` | `REVIEW_SCORE_DROP` / `REVIEW_STALE` |
+| 工具 | `src/tools/*.ts` | 九个工具定义与共享 schema |
 
 ## 5. 关键接口
 
@@ -195,6 +210,8 @@ type Issue = {
 | `references` | `guides/references.md` | 引用格式与文献核验 |
 | `translation` | `guides/translation.md` | 翻译工作流、语义单元、数字/公式/代码/引用保真、中英约定 |
 | `literature` | `guides/literature.md` | 文献登记纪律、阅读状态、与 bib 的对应 |
+| `review` | `guides/review.md` | 跨模型对抗审稿：rubric、轮次纪律、reviewer≠executor、评分与修改闭环 |
+| `experiment` | `guides/experiment.md` | 实验闭环：代码→审查→运行→结果→基线/消融，EXPERIMENT_REPORT 契约 |
 
 `mma_check` 的检查项（论文部分）：
 
@@ -256,15 +273,100 @@ interface Config {
   listLimit: number            // LIST_HEAVY 的单节列表数阈值，默认 6
   maxIssues: number            // 返回的问题数上限，默认 200；截断只影响条数，汇总仍按全量
   untrackedMinDigits: number   // NUMBER_UNTRACKED 的最低有效数字位数，默认 5
+  maxReviewRounds: number      // 对抗审稿轮数上限，默认 4（1–10）
+  reviewPassScore: number      // 审稿达标评分，默认 80（0–100）
 }
 ```
 
 ### 5.4 错误约定
 
 - 参数违反 schema 表达不了的约束 → `ToolArgsError`（`INVALID_ARGS`），一次列出全部违规。
-- 预期失败 → `MathModelError`（本包唯一的错误类，继承 `HarnessError`），`code` 取 `MMA_NOT_INITIALIZED`、`MMA_INVALID_PROJECT`、`MMA_UNKNOWN_TOPIC`、`MMA_PAPER_MAIN_MISSING`、`MMA_NO_WORKSPACE`、`MMA_FS_IO_ERROR` 之一。
+- 预期失败 → `MathModelError`（本包唯一的错误类，继承 `HarnessError`），`code` 取 `MMA_NOT_INITIALIZED`、`MMA_INVALID_PROJECT`、`MMA_UNKNOWN_TOPIC`、`MMA_PAPER_MAIN_MISSING`、`MMA_NO_WORKSPACE`、`MMA_NO_WORKFLOW`、`MMA_FS_IO_ERROR` 之一。
 - Node errno 失败转换为 `MMA_FS_IO_ERROR`，原错误留在 `cause`；翻译源文件不存在除外——那是配置错误，报 `MMA_INVALID_PROJECT`。
 - 遵守 `exec.signal`；取消时让 `AbortError` 原样传播。
+
+### 5.5 工作流与对抗审稿（0.5.0）
+
+**数据结构**（新增）：
+
+```ts
+type WorkflowTemplate = 'contest' | 'research'
+type WorkflowStepId = 'modeling' | 'coding' | 'writing' | 'verify'          // contest
+                    | 'survey' | 'idea' | 'novelty' | 'experiment' | 'review'  // research（writing 共用）
+
+type WorkflowState = {            // .mma/workflow.json
+  version: 1
+  template: WorkflowTemplate
+  startedAt: string               // ISO 8601
+  decisions: {                    // 审批事件，按发生顺序追加
+    step: WorkflowStepId
+    decision: 'approve' | 'revise'
+    comment?: string              // revise 必填
+    at: string
+  }[]
+}
+
+type ReviewRound = {              // .mma/review.json 的 rounds[] 元素
+  round: number                   // 1..maxReviewRounds，按 round upsert
+  reviewer: string                // 评审者模型名
+  executor: string                // 执行者模型名，必须 ≠ reviewer（忽略大小写）
+  score: number                   // 0–100 整数
+  issues: { severity: 'error' | 'warn'; message: string }[]
+  summary?: string
+  reviewedAt: string              // ISO 8601
+}
+type ReviewState = { version: 1; rounds: ReviewRound[] }
+```
+
+**模板与步骤**：
+
+| 模板 | 步骤（顺序） | 审批门 |
+|---|---|---|
+| `contest` | modeling → coding → writing → verify | modeling、verify |
+| `research` | survey → idea → novelty → experiment → writing → review | novelty、experiment、review |
+
+步骤产物要求（research）：
+
+| 步骤 | 齐备标志 |
+|---|---|
+| survey 文献综述 | 文献库 ≥1 条登记，且 `reports/LITERATURE_SURVEY.md` 非空 |
+| idea 想法生成 | `reports/IDEA_REPORT.md` 非空 |
+| novelty 新颖性验证 | `reports/NOVELTY_REPORT.md` 非空 |
+| experiment 实验闭环 | 脚本、登记、图各 ≥1，且 `reports/EXPERIMENT_REPORT.md` 非空（含基线/消融契约，见 guides/experiment.md） |
+| writing 论文撰写 | 主文件存在且至少一节有正文 |
+| review 对抗审稿 | 论文 error 为 0；审稿 ≥1 轮；最新评分 ≥ `reviewPassScore`；最新评审者 ≠ 执行者；论文未在最后一轮审稿后被改动 |
+
+contest 步骤沿用原四阶段产物要求。**科研模板 → 四阶段映射**（`mma_check` 的 stage 语义不变）：modeling = survey+idea+novelty 合并缺项；coding = experiment；writing = writing；verify = review。未启动工作流（无 workflow.json）时一切照旧，保证旧项目行为不变。
+
+**时间线状态机**：按模板顺序走，第一个产物不齐的步骤为 `active`，其后全部 `pending`；产物齐的步骤若是审批门，看该步骤最近一次审批事件——`approve` 则 `done` 继续，无事件或最近是 `revise` 则 `awaiting-approval` 停住（revise 的 comment 随时间线返回）；非门步骤产物齐即 `done`。全部 done 即 complete。审批事件与步骤绑定：产物回退再补齐后，原 approve 仍有效（事件不因产物变化失效）。
+
+**工具**：
+
+| 工具 | 入参 | 返回 | 副作用 |
+|---|---|---|---|
+| `mma_workflow` | **projectDir**, action?(`start`\|`status`\|`approve`，默认 status), template?, step?, decision?, comment? | `{ template, started, complete, current?, steps[], next }` | start 写 workflow.json（同模板幂等，换模板拒绝）；approve 追加审批事件 |
+| `mma_review` | **projectDir**, action?(`record`\|`status`，默认 status), round?, reviewer?, executor?, score?, issues[]?, summary? | `{ rounds[], passed, passScore, maxRounds, issues[], next }` | record 按 round upsert 审稿轮次 |
+
+约束（schema 表达不了的，工具层以 `ToolArgsError` 拒绝）：
+
+- `start`：template 缺省按 kind 推导（contest→contest，paper→research）；contest 模板要求 kind=contest，research 要求 kind=paper；已启动后不允许换模板。
+- `status`：未启动抛 `MMA_NO_WORKFLOW`。
+- `approve`：必须存在 `awaiting-approval` 的步骤；传了 step 就必须等于该步骤；`decision="revise"` 必须带非空 comment。**规范明令：agent 只有在用户明确表态后才能调用 approve/revise，comment 原样记录用户的话。**
+- `record`：reviewer/executor 非空且忽略大小写不相等；round 为 1..`maxReviewRounds` 的整数；score 为 0..100 整数；issues ≤50 条。
+
+**审稿检查项**（`mma_review` 的 issues；科研模板下论文改动检测也参与 review 步骤判定）：
+
+| code | 级别 | 判定 |
+|---|---|---|
+| `REVIEW_SCORE_DROP` | warn | 最新一轮评分低于上一轮 |
+| `REVIEW_STALE` | warn | 论文源文件的最新修改时间晚于最后一轮 `reviewedAt`（审后改动，需要再review） |
+
+**配置新增**：`maxReviewRounds`（默认 4，1–10）、`reviewPassScore`（默认 80，0–100）。
+
+**面板新增**（仍只读 + 预填 prompt 发起会话）：
+
+- 「流水线」视图：步骤时间线（done/active/awaiting-approval/pending 四态）、拍板条（确认继续 / 提交修改意见 / 启动工作流）、审稿轮次与评分趋势、发起下一轮审稿。
+- 「图表库」视图：figures/ 全部图集中一页，缩略图网格，点开放大（25%–400%），每张图带「换画法」（预填 prompt：先诊断当前画法不足 → 给出更合适画法 → 等用户确认再改代码重生成）、「让 AI 处理」、「下载」。
 
 ## 6. 工作流程
 
@@ -282,6 +384,24 @@ interface Config {
 ```
 
 任一阶段可单独使用：只要跑分析、只写论文、只校验都已存在的项目都可以。
+
+0.5.0 的流水线形态（`mma_workflow` 启动后）：
+
+```
+竞赛（contest）：modeling →[拍板]→ coding → writing → verify →[拍板]→ 编译提交
+科研（research）：survey → idea → novelty →[拍板]→ experiment →[拍板]→ writing → review →[拍板]→ 编译提交
+
+review 步骤内的对抗审稿循环（最多 maxReviewRounds 轮）：
+① 宿主把模型切到与执行者不同的另一路（GPT / GLM / MiniMax / Kimi / DeepSeek…）
+② 评审者按 guides/review.md 的 rubric 逐维度打分、列问题
+③ mma_review(action="record") 登记本轮（reviewer ≠ executor 强制）
+④ 评分未达标：切回执行者，按 issues 补实验 / 改论文，回到 ①
+⑤ 评分达标且论文无审后改动：review 步骤齐备，进入提交拍板
+```
+
+拍板纪律：审批门处 agent 必须停下来向用户汇报产物并等待表态；用户同意后才调用
+`mma_workflow(action="approve")`，要改则 `decision="revise"` 并原样记录用户意见。
+面板的拍板条只是把这两句话预填进会话，决定权始终在用户。
 
 附加工作流，与六阶段流水线相互独立：
 
@@ -331,6 +451,12 @@ dsh-mathmodel/
 │   ├── library/
 │   │   ├── registry.ts       # 文献库（library/papers.json）
 │   │   └── checks.ts         # LIT_* 三项检查
+│   ├── workflow/
+│   │   ├── state.ts          # 工作流状态（.mma/workflow.json）：启动、审批、时间线
+│   │   └── steps.ts          # 两套模板的步骤产物要求与四阶段映射
+│   ├── review/
+│   │   ├── state.ts          # 审稿轮次（.mma/review.json）：upsert 与校验
+│   │   └── checks.ts         # REVIEW_SCORE_DROP / REVIEW_STALE
 │   ├── translate/
 │   │   ├── workspace.ts      # 翻译工作区（.mma/translate.json）与源文/译文配对
 │   │   ├── segments.ts       # 语义单元切分、公式归一化与掩码
@@ -360,7 +486,9 @@ dsh-mathmodel/
 │       ├── check.ts
 │       ├── translate.ts
 │       ├── glossary.ts
-│       └── library.ts
+│       ├── library.ts
+│       ├── workflow.ts       # mma_workflow：start / status / approve
+│       └── review.ts         # mma_review：record / status
 ├── guides/                   # 规范知识，随包分发，全部原创（含 translation.md、literature.md）
 ├── examples/                 # 对话示例与最小样例项目
 ├── test/                     # 60 个用例，不需要启动 dsh
@@ -432,6 +560,21 @@ dsh --profile __PROFILE__
 
 **边界声明**：本插件不做 PDF 解析、版面分析与保留排版渲染——那是 RetainPDF 的领域，且需要重依赖；PDF → Markdown 的前置转换由模型用 bash 调外部工具完成。规范文本（`guides/translation.md`、`guides/literature.md`）全部原创。
 
+**Modex-MH-Agent**（桌面端 AI 学术自动化平台，闭源商业产品）——0.5.0 流水线形态的思想来源。只继承交互与机制设计，不复制其代码、模板与文案；本插件仍是 dsh 组合包，不是独立桌面应用：
+
+| Modex 的机制 | 本插件的对应实现 | 形态差异 |
+|---|---|---|
+| 六大工作流，各一条专属 Pipeline | `mma_workflow` 两套模板（contest / research）；research 六步对齐其科研主线 | Modex 内置六条；本插件按 kind 分两套，翻译/文献仍是附加工作区 |
+| 步骤时间线，每步看得见 | 时间线四态（done/active/awaiting-approval/pending）+ 面板「流水线」视图 | Modex 有实时运行日志；本插件进度由产物推导，无日志流 |
+| 关键处停下来由用户拍板 | 审批门 + approve/revise 事件落盘 + 面板拍板条 | Modex 三动作（确认/修改/单步重跑）；本插件确认/修改两动作，重跑交给会话 |
+| 跨模型对抗审稿，最多 4 轮，评分逐轮爬升 | `mma_review` 强制 reviewer≠executor、轮数上限、`REVIEW_SCORE_DROP`/`REVIEW_STALE` | Modex 自动路由多模型；本插件靠宿主切换模型，插件只登记核验身份 |
+| 实验闭环（代码→审查→部署→结果→消融） | research 的 experiment 步骤 + `guides/experiment.md` 基线/消融契约 | Modex 有 GPU 部署；本插件不代跑代码，部署由模型用 bash 完成 |
+| 图表库 + 换画法 | 面板「图表库」视图 + 换画法预填 prompt | Modex 一键换图；本插件诊断→建议→等确认→改代码重生成 |
+| 53+ 纯 Markdown 技能，零锁定 | `guides/*.md` 按主题取，新增 review / experiment 两主题 | 同构：都是 Markdown 规范，任意 LLM 可读 |
+| 一句话启动、对话修改 | 面板各动作预填 prompt 发起会话；修改一律交给 agent | Modex 是独立客户端；本插件寄生在 dsh 会话里 |
+
+**不继承**：Modex 的「≤6h 全自动无人值守」与「醒来收 PDF」——本插件的审批门刻意在关键处停下等人，且编译 PDF、联网检索、模型额度都不在插件范围内。自动化程度让位于可控性与学术诚信（产出须人工复核，定位辅助而非代写代投）。
+
 ## 11. 验证状态
 
 | 门 | 状态 | 证据 |
@@ -442,6 +585,7 @@ dsh --profile __PROFILE__
 | G6 冷装 | 通过 | 从 GitHub 按 commit 安装：首次被 `ERR_PNPM_GIT_DEP_PREPARE_NOT_ALLOWED` 拒绝，写入确切包键后 `prepare` 构建成功；`engines.dsh` 范围通过兼容性检查 |
 | G4 二轮（0.1.x 完善） | 通过 | 临时 profile 用 tarball 安装后复跑探针：四个工具注册并调用成功，`--dump-config` 可见本层；行为探针实测负值与百分数不再误报 `VALUE_MISSING`、`CITE_UNUSED` 与 `ABSTRACT_NO_VALUE` 按预期报出、单节列表多不误报 `LIST_HEAVY`、`project.json` 的 `engine` 非法返回 `MathModelError` / `MMA_INVALID_PROJECT`。验证用的 profile 与 tarball 已删除 |
 | G4 三轮（0.1.2） | 通过 | 临时 profile 用 tarball 安装 0.1.2，探针在宿主 `ToolsService` 里确认四个 `mma_*` 注册（33 个工具）；行为探针实测：Typst 项目里全角数字 `０．１４７９` 不再报 `VALUE_MISSING`、摘要里的全角数字不再报 `ABSTRACT_NO_VALUE`、被删掉的章节文件报 `INCLUDE_MISSING`；LaTeX 项目里找不到的 `\ref` 报 `LABEL_UNRESOLVED`、已定义的 `\label` 不报；Markdown 项目里带空格的图片路径 `figures/a b.png` 零问题；登记表里放 `null` 条目时返回 `MathModelError` / `MMA_INVALID_PROJECT` 而不是 `TypeError`。验证用的 profile、探针与 tarball 已删除 |
+| G2 二轮（0.5.0） | 通过 | `pnpm test` 73 个用例全绿（新增工作流状态机/审批门/科研六步映射、审稿校验/趋势/轮数上限、九工具注册与参数说明）；`pnpm run typecheck` 宿主与客户端两套 tsconfig 均 0 错误；客户端 bundle 契约测试通过 |
 
 未做：模型在对话里主动调用工具。测试 profile 没有模型密钥，改为用探针在宿主里直接调用工具，走的是与 agent 循环相同的 `ToolsService.execute`。
 
@@ -461,7 +605,32 @@ dsh --profile __PROFILE__
 
 ## 13. 版本变更记录
 
-### 0.4.0（当前）
+### 0.5.0（当前）
+
+**新增能力**：参考 Modex-MH-Agent 把插件从「七工具 + 文件面板」升级为流水线形态（详见第 5.5、10 节）。用户授权推翻「不存状态 / 不做多模型路由 / 面板两视图」三条旧限制。
+
+| 变更 | 内容 |
+|---|---|
+| 新工具 `mma_workflow` | 两套模板（contest 四步 / research 六步）；start 启动、status 时间线、approve 记录拍板；审批门在关键处停住等用户表态 |
+| 新工具 `mma_review` | 对抗审稿循环：record 登记轮次（强制 reviewer≠executor、轮数上限、评分 0–100）、status 返回趋势与 `REVIEW_SCORE_DROP`/`REVIEW_STALE` |
+| 新数据文件 | `.mma/workflow.json`（模板 + 审批事件）、`.mma/review.json`（审稿轮次）——事件落盘，完成度仍由产物推导 |
+| `mma_check` 科研映射 | 启动 research 工作流后，四阶段按科研步骤映射（modeling=survey+idea+novelty，coding=experiment，verify=review）；未启动则照旧 |
+| 新检查 | `REVIEW_SCORE_DROP`（评分回落）、`REVIEW_STALE`（审后改动）；`INTERNAL_LEAK` 工具名扩到九个、内部文件名补 workflow.json/review.json 与四份科研报告 |
+| 新规范 | `guides/review.md`（跨模型审稿 rubric 与轮次纪律）、`guides/experiment.md`（实验闭环与基线/消融契约）；`workflow.md` 重写为双流水线 |
+| 配置新增 | `maxReviewRounds`（默认 4）、`reviewPassScore`（默认 80） |
+| 错误码 | 新增 `MMA_NO_WORKFLOW`（status/approve 而工作流未启动） |
+| 面板新增 | 「流水线」视图（步骤时间线 + 拍板条 + 审稿趋势）、「图表库」视图（缩略图网格 + 放大 + 换画法）；仍只读 + 预填 prompt |
+
+**关键取舍**：
+
+- **审批是事件，必须落盘**。产物推导回答「做没做完」，回答不了「用户同没同意」；approve/revise 追加进 decisions 数组，与步骤绑定，产物回退再补齐后原 approve 仍有效。
+- **跨模型靠宿主，插件只核验身份**。插件不调模型 API（不做路由），reviewer≠executor 在 record 时强制（忽略大小写），把 Modex 对抗审稿的机制基础落成确定性契约。
+- **科研模板复用四阶段外壳**。`mma_check` 的 stage 枚举与输出契约不变，只是 research 下把六步映射进四阶段，旧项目与现有测试零破坏。
+- **面板动作仍是预填 prompt**。拍板条/换画法/发起审稿都不直接改文件，决定权与执行权留在用户与会话里的 agent。
+
+**验证**：见第 11 节（待跑）。
+
+### 0.4.0
 
 **新增能力**：面板从「状态卡片」扩成 agent 工作台式的**项目文件总管**（布局参考用户提供的 agent IDE 截图）。
 

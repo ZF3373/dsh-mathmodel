@@ -1,7 +1,7 @@
 import { dirname, extname, resolve } from 'node:path'
 import type { Issue, ProjectConfig, StageStatus } from './types.js'
 import { MMA_ERROR_CODES, MathModelError } from './errors.js'
-import { listFiles, readTextFile } from './fs.js'
+import { listFiles, modifiedTime, readTextFile } from './fs.js'
 import { relFromRoot, resolveInside } from './paths.js'
 import { readRegistry } from './registry.js'
 import { readGlossary } from './glossary.js'
@@ -11,11 +11,14 @@ import type { PaperAdapter, PaperFile } from './paper/adapter.js'
 import { runPaperChecks } from './checks/index.js'
 import { listFigureFiles } from './checks/figures.js'
 import { hasAnyBody } from './checks/text.js'
-import { currentStage, evaluateStages, type StageFacts } from './checks/stage.js'
+import { currentStage, type StageFacts } from './checks/stage.js'
 import { runLibraryChecks } from './library/checks.js'
 import { readTranslateConfig } from './translate/workspace.js'
 import { runTranslateChecks, type TranslateCheckOptions } from './translate/checks.js'
 import type { CheckOptions, PaperContext } from './checks/types.js'
+import { readWorkflow } from './workflow/state.js'
+import { evaluateSteps, stagesFromSteps } from './workflow/steps.js'
+import { readReview } from './review/state.js'
 
 /**
  * all=阶段+正文+文献库；stage=只返回阶段缺项；paper=只返回正文问题；
@@ -38,6 +41,8 @@ export type CheckResult = {
 export type InspectOptions = CheckOptions & TranslateCheckOptions & {
   scope: CheckScope
   maxIssues: number
+  /** 科研模板 review 步骤的达标评分；缺省 80 */
+  reviewPassScore?: number
 }
 
 type LoadedPaper = {
@@ -87,6 +92,46 @@ async function buildContext(
     registry: await readRegistry(root, project, signal),
     figureFiles: await listFigureFiles(root, project, signal),
     options,
+  }
+}
+
+export type PaperInspection = {
+  paper: LoadedPaper | null
+  context: PaperContext | null
+  paperIssues: Issue[]
+  facts: StageFacts
+}
+
+/**
+ * 读论文、跑正文检查、汇总阶段事实（含论文源文件最新修改时间）。
+ * mma_check 与 mma_workflow / mma_review 共用，保证三处口径一致。
+ */
+export async function inspectPaper(
+  root: string,
+  project: ProjectConfig,
+  options: CheckOptions,
+  signal?: AbortSignal,
+): Promise<PaperInspection> {
+  const paper = await loadPaper(root, project, signal)
+  const context = paper === null ? null : await buildContext(root, project, paper, options, signal)
+  const paperIssues: Issue[] = context === null ? [] : await runPaperChecks(context)
+  let paperModifiedAt: number | null = null
+  if (paper !== null) {
+    for (const file of paper.files) {
+      const mtime = await modifiedTime(file.abs, '读取论文修改时间', signal)
+      if (mtime !== null && (paperModifiedAt === null || mtime > paperModifiedAt)) paperModifiedAt = mtime
+    }
+  }
+  return {
+    paper,
+    context,
+    paperIssues,
+    facts: {
+      paperLoaded: paper !== null,
+      hasSectionBody: context !== null && hasAnyBody(context),
+      paperErrors: countBy(paperIssues, 'error'),
+      paperModifiedAt,
+    },
   }
 }
 
@@ -147,24 +192,23 @@ export async function inspectProject(
     }
   }
 
-  const paper = await loadPaper(root, project, signal)
-  if (paper === null && options.scope === 'paper') {
-    throw new MathModelError(MMA_ERROR_CODES.PAPER_MAIN_MISSING, `论文主文件不存在：${project.paperMain}`)
-  }
-
   const checkOptions: CheckOptions = {
     valueMatchDigits: options.valueMatchDigits,
     listLimit: options.listLimit,
     untrackedMinDigits: options.untrackedMinDigits,
   }
-  const context = paper === null ? null : await buildContext(root, project, paper, checkOptions, signal)
-  const paperIssues: Issue[] = context === null ? [] : await runPaperChecks(context)
-  const facts: StageFacts = {
-    paperLoaded: paper !== null,
-    hasSectionBody: context !== null && hasAnyBody(context),
-    paperErrors: countBy(paperIssues, 'error'),
+  const inspected = await inspectPaper(root, project, checkOptions, signal)
+  const paper = inspected.paper
+  if (paper === null && options.scope === 'paper') {
+    throw new MathModelError(MMA_ERROR_CODES.PAPER_MAIN_MISSING, `论文主文件不存在：${project.paperMain}`)
   }
-  const stage = currentStage(await evaluateStages(root, project, facts, signal))
+  const paperIssues = inspected.paperIssues
+  // 工作流模板决定阶段产物要求：未启动时照旧（contest 口径），科研模板按六步映射四阶段。
+  const workflow = await readWorkflow(root, signal)
+  const template = workflow?.template ?? 'contest'
+  const review = template === 'research' ? await readReview(root, signal) : null
+  const steps = await evaluateSteps(root, project, inspected.facts, template, review, options.reviewPassScore ?? 80, signal)
+  const stage = currentStage(stagesFromSteps(steps, template))
   const stageIssues: Issue[] =
     stage.passed || options.scope === 'paper' || options.scope === 'library'
       ? []

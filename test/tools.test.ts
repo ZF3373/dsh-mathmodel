@@ -10,9 +10,11 @@ import { checkTool } from '../src/tools/check.js'
 import { translateTool } from '../src/tools/translate.js'
 import { glossaryTool } from '../src/tools/glossary.js'
 import { libraryTool } from '../src/tools/library.js'
+import { workflowTool } from '../src/tools/workflow.js'
+import { reviewTool } from '../src/tools/review.js'
 import { SAMPLE_PROJECT, withTempDir } from './helpers.js'
 
-const OPTIONS = { valueMatchDigits: 4, listLimit: 6, maxIssues: 200, untrackedMinDigits: 5 }
+const OPTIONS = { valueMatchDigits: 4, listLimit: 6, maxIssues: 200, untrackedMinDigits: 5, maxReviewRounds: 4, reviewPassScore: 80 }
 /** 测试编译产物的位置与 dist/ 不同，这里显式指向仓库里的规范目录。 */
 const GUIDES = fileURLToPath(new URL('../../guides/', import.meta.url))
 const exec = () => ({ signal: new AbortController().signal })
@@ -26,7 +28,7 @@ function render<V>(tool: ToolDefinition): (args: unknown, value: V) => Array<{ t
   return tool.output.render as unknown as (args: unknown, value: V) => Array<{ type: string; text: string }>
 }
 
-test('七个工具的名字面向模型，每个参数都带说明', () => {
+test('九个工具的名字面向模型，每个参数都带说明', () => {
   const tools = [
     initTool(OPTIONS),
     guideTool(GUIDES),
@@ -35,10 +37,12 @@ test('七个工具的名字面向模型，每个参数都带说明', () => {
     translateTool(),
     glossaryTool(),
     libraryTool(),
+    workflowTool(OPTIONS),
+    reviewTool(OPTIONS),
   ]
   assert.deepEqual(
     tools.map((tool) => tool.name),
-    ['mma_init', 'mma_guide', 'mma_record', 'mma_check', 'mma_translate', 'mma_glossary', 'mma_library'],
+    ['mma_init', 'mma_guide', 'mma_record', 'mma_check', 'mma_translate', 'mma_glossary', 'mma_library', 'mma_workflow', 'mma_review'],
   )
   for (const tool of tools) {
     assert.ok(tool.description.length > 20)

@@ -15,6 +15,8 @@ export const GUIDE_TOPICS = [
   'references',
   'translation',
   'literature',
+  'review',
+  'experiment',
 ] as const
 
 export type GuideTopic = (typeof GUIDE_TOPICS)[number]
