@@ -1,0 +1,35 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { matchesWithin, scanNumbers, sigDigits } from '../src/numbers.js'
+
+test('数值按有效数字位数比对，位数取登记值精度与配置的较小者', () => {
+  assert.equal(sigDigits(100), 3)
+  assert.equal(sigDigits(2.3456), 5)
+  assert.equal(sigDigits(0.05), 1)
+
+  assert.equal(matchesWithin(2.001, 2.001048951, 4), true)
+  assert.equal(matchesWithin(0.01818, 0.018181818, 4), true)
+  assert.equal(matchesWithin(0.1479, 0.14785766, 4), true)
+  assert.equal(matchesWithin(2.01, 2.001048951, 4), false, '只对到 3 位有效数字不算一致')
+  assert.equal(matchesWithin(100.4, 100, 4), true, '整数按写出的位数 3 位比对')
+  assert.equal(matchesWithin(100.6, 100, 4), false)
+  assert.equal(matchesWithin(0, 0, 4), true)
+  assert.equal(matchesWithin(0.001, 0, 4), false)
+  assert.equal(matchesWithin(0.05, 0.05, 4), true)
+  assert.equal(matchesWithin(0.048, 0.05, 4), true, '0.05 只记了一位有效数字，容差是半个末位')
+  assert.equal(matchesWithin(0.04, 0.05, 4), false)
+})
+
+test('扫描一行里的数：千分位、百分号、指数、有效位数与行号', () => {
+  const found = scanNumbers('成本为 1,234.50 元，误差 3.2%，系数 1.5e-3，年份 2024', 7)
+  assert.deepEqual(
+    found.map((item) => [item.text, item.value, item.percent, item.digits, item.line]),
+    [
+      ['1,234.50', 1234.5, false, 6, 7],
+      ['3.2', 3.2, true, 2, 7],
+      ['1.5e-3', 0.0015, false, 2, 7],
+      ['2024', 2024, false, 4, 7],
+    ],
+  )
+  assert.deepEqual(scanNumbers('变量 x1 与 p2.rmse 不是数字', 1), [])
+})

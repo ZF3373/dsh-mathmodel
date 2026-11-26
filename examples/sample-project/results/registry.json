@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "key": "p1.intercept",
+      "label": "截距",
+      "value": 0.018181818181817633,
+      "unit": "",
+      "subProblem": 1,
+      "source": "code/problem1.py",
+      "recordedAt": "2026-11-26T00:00:00.000Z"
+    },
+    {
+      "key": "p1.r2",
+      "label": "决定系数",
+      "value": 0.9995420495191383,
+      "unit": "",
+      "subProblem": 1,
+      "source": "code/problem1.py",
+      "recordedAt": "2026-11-26T00:00:00.000Z"
+    },
+    {
+      "key": "p1.rmse",
+      "label": "问题一 RMSE",
+      "value": 0.14785766166109934,
+      "unit": "",
+      "subProblem": 1,
+      "source": "code/problem1.py",
+      "recordedAt": "2026-11-26T00:00:00.000Z"
+    },
+    {
+      "key": "p1.slope",
+      "label": "斜率",
+      "value": 2.001048951048951,
+      "unit": "",
+      "subProblem": 1,
+      "source": "code/problem1.py",
+      "recordedAt": "2026-11-26T00:00:00.000Z"
+    }
+  ]
+}

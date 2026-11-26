@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "title": "示例：一维线性拟合",
+  "kind": "contest",
+  "contest": "demo",
+  "language": "zh",
+  "engine": "typst",
+  "subProblems": 1,
+  "dirs": {
+    "reports": "reports",
+    "code": "code",
+    "figures": "figures",
+    "results": "results",
+    "paper": "paper"
+  },
+  "paperMain": "paper/main.typ"
+}
