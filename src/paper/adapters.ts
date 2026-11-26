@@ -1,6 +1,6 @@
 import { dirname, resolve } from 'node:path'
 import { readTextFile } from '../fs.js'
-import type { CiteRef, ImageRef, IncludeRef, LabelRef, PaperAdapter, PaperFile, PaperSection } from './adapter.js'
+import type { CiteRef, CodeBlock, ImageRef, IncludeRef, LabelRef, MathSpan, PaperAdapter, PaperFile, PaperSection } from './adapter.js'
 import { blankOut, lineOf, maskWith, matchParen, splitByHeadings } from './adapter.js'
 
 /** 从 .bib 文本里取条目键。 */
@@ -20,9 +20,28 @@ async function readOrEmpty(path: string): Promise<string> {
 /** 掩掉围栏代码块与行内代码；长度与行号不变。Typst 与 Markdown 写法相同。 */
 const maskFencedCode = (text: string): string => maskWith(maskWith(text, /```[\s\S]*?```/g), /`[^`\n]*`/g)
 
-/** 掩掉 LaTeX 的 verbatim 类环境；长度与行号不变。 */
-const maskLatexVerbatim = (text: string): string =>
-  maskWith(text, /\\begin\{(verbatim|lstlisting|minted)\*?\}[\s\S]*?\\end\{\1\*?\}/g)
+/** 掩掉 LaTeX 的 verbatim 类环境；长度与行号不变。允许方括号选项（`\begin{lstlisting}[python]`）。 */
+const LATEX_VERBATIM = /\\begin\{(verbatim|lstlisting|minted)\*?\}(?:\[[^\]\n]*\])?([\s\S]*?)\\end\{\1\*?\}/g
+const maskLatexVerbatim = (text: string): string => maskWith(text, LATEX_VERBATIM)
+
+/** LaTeX 行间公式环境。掩码与提取共用同一份正则，保证两者看到的环境一致。 */
+const LATEX_DISPLAY_ENV = /\\begin\{(equation|align|alignat|gather|multline|flalign|eqnarray|displaymath|math)\*?\}(?:\[[^\]\n]*\])?([\s\S]*?)\\end\{\1\*?\}/g
+
+/** 围栏代码块（```），Typst 与 Markdown 写法相同。 */
+const FENCED_CODE = /```[^\n]*\n([\s\S]*?)```/g
+
+function fencedCodeBlocks(text: string): CodeBlock[] {
+  return [...text.matchAll(FENCED_CODE)].map((match) => ({
+    content: match[1],
+    line: lineOf(text, match.index),
+  }))
+}
+
+/**
+ * 把未转义的 `$` 掩成空白（等长）：字面量金额 `\$5` 不再参与公式配对，
+ * 否则「价格 \$5 与 \$10」会被当成一段公式。掩码长度不变，行号不受影响。
+ */
+const maskEscapedDollar = (text: string): string => maskWith(text, /\\\$/g)
 
 /** 逐行去注释；长度与行号不变。收集标签与文献键前后都要过这一步。 */
 function stripPerLine(text: string, strip: (line: string) => string): string {
@@ -160,6 +179,18 @@ export const typstAdapter: PaperAdapter = {
       (groups) => groups[0].length,
       (groups) => groups[1],
     ),
+  mathSpans: (text) => {
+    const clean = maskEscapedDollar(text)
+    const refs: MathSpan[] = []
+    // Typst 的行间公式习惯在定界符内侧留空白（`$ x^2 $`），行内不留；跨行必是行间。
+    for (const match of clean.matchAll(/\$([^$]+)\$/g)) {
+      const content = match[1]
+      const display = /^\s/.test(content) || /\s$/.test(content) || content.includes('\n')
+      refs.push({ content, line: lineOf(text, match.index), display, start: match.index, end: match.index + match[0].length })
+    }
+    return refs
+  },
+  codeBlocks: (text) => fencedCodeBlocks(text),
 }
 
 export const latexAdapter: PaperAdapter = {
@@ -244,6 +275,42 @@ export const latexAdapter: PaperAdapter = {
       (groups) => LATEX_LEVEL[groups[0]] ?? 9,
       (groups) => groups[1],
     ),
+  mathSpans: (text) => {
+    const clean = maskEscapedDollar(text)
+    const refs: MathSpan[] = []
+    // 先认行间（$$…$$、公式环境、\[…\]），掩掉后再认行内（$…$、\(…\)），
+    // 否则 `$$a$$` 的内侧两个 $ 会被当成一对行内定界符。taken 记录已认领的区间。
+    const taken: Array<[number, number]> = []
+    const push = (start: number, end: number, content: string, line: number, display: boolean) => {
+      taken.push([start, end])
+      refs.push({ content, line, display, start, end })
+    }
+    const free = (index: number): boolean => !taken.some(([start, end]) => index >= start && index < end)
+    for (const match of clean.matchAll(/\$\$([\s\S]+?)\$\$/g)) {
+      push(match.index, match.index + match[0].length, match[1], lineOf(text, match.index), true)
+    }
+    for (const match of clean.matchAll(LATEX_DISPLAY_ENV)) {
+      if (free(match.index)) push(match.index, match.index + match[0].length, match[2], lineOf(text, match.index), true)
+    }
+    for (const match of clean.matchAll(/\\\[([\s\S]*?)\\\]/g)) {
+      if (free(match.index)) push(match.index, match.index + match[0].length, match[1], lineOf(text, match.index), true)
+    }
+    // 行内公式不跨行：孤立未配对的 $ 不许把两段正文连成一段“公式”。
+    for (const match of clean.matchAll(/\$([^$\n]+?)\$/g)) {
+      if (free(match.index)) push(match.index, match.index + match[0].length, match[1], lineOf(text, match.index), false)
+    }
+    for (const match of clean.matchAll(/\\\(([\s\S]*?)\\\)/g)) {
+      if (free(match.index)) push(match.index, match.index + match[0].length, match[1], lineOf(text, match.index), false)
+    }
+    return refs.sort((a, b) => a.start - b.start)
+  },
+  codeBlocks: (text) => {
+    const blocks: CodeBlock[] = [...fencedCodeBlocks(text)]
+    for (const match of text.matchAll(LATEX_VERBATIM)) {
+      blocks.push({ content: match[2], line: lineOf(text, match.index) })
+    }
+    return blocks
+  },
 }
 
 export const markdownAdapter: PaperAdapter = {
@@ -287,6 +354,25 @@ export const markdownAdapter: PaperAdapter = {
   includeRefs: () => [] as IncludeRef[],
   imageSearchDirs: (file) => [dirname(file.abs)],
   sections: markdownSections,
+  mathSpans: (text) => {
+    const clean = maskEscapedDollar(text)
+    const refs: MathSpan[] = []
+    for (const match of clean.matchAll(/\$\$([\s\S]+?)\$\$/g)) {
+      refs.push({ content: match[1], line: lineOf(text, match.index), display: true, start: match.index, end: match.index + match[0].length })
+    }
+    // 行间先掩掉，行内配对才不会撞上 `$$a$$` 的内侧 $。
+    const rest = maskWith(clean, /\$\$([\s\S]+?)\$\$/g)
+    for (const match of rest.matchAll(/\$([^$\n]+?)\$/g)) {
+      const content = match[1]
+      // Markdown 不强制转义 $，货币金额「$100 and $200」会被配成一段假公式。
+      // 两条守卫排除最常见的金额写法；宁可漏认（少查一段）不可误认（错报一段散文）。
+      if (/^[+-]?\d[\d.,]*\s*%?$/.test(content)) continue
+      if (/^\d[\d.,]*\s+[a-z]/i.test(content) && !content.includes('\\')) continue
+      refs.push({ content, line: lineOf(text, match.index), display: false, start: match.index, end: match.index + match[0].length })
+    }
+    return refs.sort((a, b) => a.start - b.start)
+  },
+  codeBlocks: (text) => fencedCodeBlocks(text),
 }
 
 export function adapterFor(engine: PaperAdapter['engine']): PaperAdapter {

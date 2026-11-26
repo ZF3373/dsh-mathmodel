@@ -73,7 +73,7 @@ test('init 输入的约束检查覆盖 schema 表达不了的规则', () => {
 })
 
 test('骨架按引擎与子问题数生成，引入顺序与章节文件一致', () => {
-  const typst = buildSkeleton({ version: 1, title: 'T', kind: 'contest', language: 'zh', engine: 'typst', subProblems: 2, dirs: { reports: 'reports', code: 'code', figures: 'figures', results: 'results', paper: 'paper' }, paperMain: 'paper/main.typ' })
+  const typst = buildSkeleton({ version: 1, title: 'T', kind: 'contest', language: 'zh', engine: 'typst', subProblems: 2, dirs: { reports: 'reports', code: 'code', figures: 'figures', results: 'results', paper: 'paper', library: 'library' }, paperMain: 'paper/main.typ' })
   const sections = typst.filter((file) => file.file.startsWith('paper/sections/'))
   assert.equal(sections.length, 11)
   assert.ok(sections.some((file) => file.file.endsWith('06_model_p1.typ')))
@@ -82,11 +82,11 @@ test('骨架按引擎与子问题数生成，引入顺序与章节文件一致',
   assert.equal(main?.content.match(/#include/g)?.length, sections.length)
   assert.ok(main?.content.includes('#include "sections/06_model_p1.typ"'))
 
-  const latex = buildSkeleton({ version: 1, title: 'A_B', kind: 'paper', language: 'en', engine: 'latex', dirs: { reports: 'reports', code: 'code', figures: 'figures', results: 'results', paper: 'paper' }, paperMain: 'paper/main.tex' })
+  const latex = buildSkeleton({ version: 1, title: 'A_B', kind: 'paper', language: 'en', engine: 'latex', dirs: { reports: 'reports', code: 'code', figures: 'figures', results: 'results', paper: 'paper', library: 'library' }, paperMain: 'paper/main.tex' })
   const tex = latex.find((file) => file.file === 'paper/main.tex')
   assert.ok(tex?.content.includes('\\input{sections/01_abstract.tex}'))
   assert.equal(tex?.content.includes('ctex'), false)
-  const markdown = buildSkeleton({ version: 1, title: 'T', kind: 'paper', language: 'zh', engine: 'markdown', dirs: { reports: 'reports', code: 'code', figures: 'figures', results: 'results', paper: 'paper' }, paperMain: 'paper/paper.md' })
+  const markdown = buildSkeleton({ version: 1, title: 'T', kind: 'paper', language: 'zh', engine: 'markdown', dirs: { reports: 'reports', code: 'code', figures: 'figures', results: 'results', paper: 'paper', library: 'library' }, paperMain: 'paper/paper.md' })
   assert.equal(markdown.length, 1)
   assert.ok(markdown[0].content.includes('## 摘要'))
 })

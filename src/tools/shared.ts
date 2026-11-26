@@ -13,15 +13,18 @@ export function requireDir(projectDir: string): string[] {
   return projectDir.trim().length === 0 ? ['projectDir 不能为空'] : []
 }
 
+/** 阶段对象的字段。mma_init 里必填，mma_check 的输出里可选（scope=translate 不返回）。 */
+export const STAGE_PROPERTIES = {
+  current: { type: 'string', enum: ['modeling', 'coding', 'writing', 'verify'], required: true },
+  passed: { type: 'boolean', required: true },
+  missing: { type: 'array', required: true, items: { type: 'string' } },
+} as const satisfies Record<string, ParameterPropertySpec>
+
 export const STAGE_SCHEMA = {
   type: 'object',
   additionalProperties: false,
   required: true,
-  properties: {
-    current: { type: 'string', enum: ['modeling', 'coding', 'writing', 'verify'], required: true },
-    passed: { type: 'boolean', required: true },
-    missing: { type: 'array', required: true, items: { type: 'string' } },
-  },
+  properties: STAGE_PROPERTIES,
 } as const satisfies ParameterPropertySpec
 
 export const ISSUE_SCHEMA = {

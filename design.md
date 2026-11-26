@@ -5,22 +5,22 @@
 
 ## 1. 立项卡
 
-**给谁**：在 dsh 里做数学建模竞赛（国赛、美赛等）或写科研论文的人。
-**解决什么**：模型写作时编造数值、漏引图表、留占位符、泄露内部文件名，以及流程靠自觉、阶段产物不齐就往下走。
-**怎么用**：装进 profile 后，对话里按"初始化 → 取规范 → 建模 → 编码并登记结果 → 写作 → 校验"走，每一步由工具给出确定性的状态或问题清单。
+**给谁**：在 dsh 里做数学建模竞赛（国赛、美赛等）或写科研论文的人；也要读外文文献、翻译自己的论文。
+**解决什么**：模型写作时编造数值、漏引图表、留占位符、泄露内部文件名，以及流程靠自觉、阶段产物不齐就往下走；翻译时改数字、丢公式、翻代码、术语前后不一；引用文献时元数据凭空编造。
+**怎么用**：装进 profile 后，对话里按"初始化 → 取规范 → 建模 → 编码并登记结果 → 写作 → 校验"走；翻译与文献是附加工作流（工作区 + 术语表 / 文献库 + 专项校验）。每一步由工具给出确定性的状态或问题清单。
 
 | 项 | 决定 | 依据 |
 |---|---|---|
-| 形态 | 单包 bundle（函数式 `apply` + `inject = ['tools']`） | 四个工具共用一份登记文件和一套检查内核，没有可替换的提供方 |
+| 形态 | 单包 bundle（函数式 `apply` + `inject = ['tools']`） | 工具共用一套登记/检查内核与适配器，没有可替换的提供方 |
 | 档位 | M | 多工具 + 配置 + 随包数据，单包足够 |
 | 包名 | `dsh-mathmodel` | 匹配 `(scope/)?dsh-[a-z0-9-]+`；npm 查询 404，未被占用 |
-| 版本 | `0.1.2` | 首发 0.1.0；0.1.1 修数值符号与按节判定；0.1.2 修漏扫与误定位，新增引入与标签两项检查 |
+| 版本 | `0.2.0` | 0.1.x 三轮修复见第 13 节；0.2.0 新增翻译工作台（3 工具 + 9 检查）与文献库（1 工具 + 3 检查），参考 ZF3373/retain-pdf |
 | `engines.dsh` | `>=0.2.2-rc.5 <0.3.0-0` | 本机 dsh 为预发布版本；严格 semver 下只有含同版本组预发布元的范围才覆盖它。待 G6 冷装实证 |
-| 拆包 | 不拆 | 官方明令"不要预防性拆分"；没有需要独立演进的角色 |
+| 拆包 | 不拆 | 官方明令"不要预防性拆分"；翻译与文献复用适配器与检查框架，没有需要独立演进的角色 |
 
 ## 2. 定位与边界
 
-**定位**：流程与质检插件。赛题解读、建模思路、代码与绘图、结果分析、论文结构与润色都由模型用 dsh 内置的 `bash` / 文件 / `web` 完成；插件只补模型做不稳的确定性部分。
+**定位**：流程与质检插件。赛题解读、建模思路、代码与绘图、结果分析、论文结构、翻译本身、文献阅读都由模型用 dsh 内置的 `bash` / 文件 / `web` 完成；插件只补模型做不稳的确定性部分。
 
 | 能力 | 责任方 | 插件介入 |
 |---|---|---|
@@ -30,8 +30,10 @@
 | 论文结构搭建 | 模型 | `mma_init` 生成章节骨架 |
 | 公式图表规范 | `mma_check` | 引用存在性、caption、引用键 |
 | 文本润色 | 模型 | `mma_check` 报占位符、内部泄露、列表式写作 |
+| 翻译执行（含 PDF→文本的前置转换） | 模型（内置 bash + 自身） | `mma_translate` 给语义单元计划与进度；`mma_glossary` 统一术语；`mma_check(scope="translate")` 核对数字、公式、代码、引用与残留 |
+| 文献阅读与元数据录入 | 模型 | `mma_library` 登记元数据；`mma_check(scope="library")` 核对文件存在性、查重、bib 覆盖 |
 
-**不做**：内置赛事模板、编译 PDF、云端 code interpreter、联网搜索、多模型路由、WebUI、代跑求解代码。
+**不做**：内置赛事模板、编译 PDF、PDF 解析与保留排版渲染（RetainPDF 的领域，模型用 bash 调 pymupdf/MinerU 等外部工具完成转换）、云端 code interpreter、联网搜索、多模型路由、WebUI、代跑求解代码、调用外部翻译 API。
 
 ## 3. 架构
 
@@ -39,43 +41,51 @@
 模型（dsh agent）
   │ 调用
   ▼
-tools 层   src/tools/{init,guide,record,check}.ts   ← 手查参数 + 调 core + 返回规范值
+tools 层   src/tools/{init,guide,record,check,translate,glossary,library}.ts   ← 手查参数 + 调 core + 返回规范值
   │
   ▼
-core 层    project │ registry │ guides │ inspect │ checks/* │ paper/adapters   ← 不碰 ctx，不启动 dsh 即可单测
+core 层    project │ registry │ glossary │ library/* │ translate/* │ guides │ inspect │ checks/* │ paper/adapters
+           ← 不碰 ctx，不启动 dsh 即可单测
   │
   ▼
-数据层     项目目录：.mma/project.json、results/registry.json、paper/**、figures/**
+数据层     项目目录：.mma/project.json、.mma/translate.json、.mma/glossary.json、
+           results/registry.json、library/papers.json、paper/**、figures/**
            包内数据：guides/*.md
 ```
 
 分层原则：
 
-1. **core 不碰 `ctx`**。只接收路径与文本，返回结构化结果。检查上下文命名为 `paper` / `check`，不与 Cordis 的 `ctx` 混淆。
+1. **core 不碰 `ctx`**。只接收路径与文本，返回结构化结果。检查上下文命名为 `paper` / `check`，翻译上下文命名为 `ctx`（`TranslateContext`），不与 Cordis 的 `ctx` 混淆。
 2. **工具层薄**。每个工具只做三件事：手查 schema 表达不了的约束并以 `ToolArgsError` 拒绝、调 core、按 `output.schema` 返回规范值。`src/tools/` 之外的代码不导入 `dsh-tools`。
-3. **检查表驱动**。每项检查是一条 `{ code, severity, run }`，新增检查只加一条记录。
-4. **阶段由产物推导，不存状态**。`stage` 不写进 `project.json`，按各阶段必需产物是否齐备推导。
-5. **引擎无关**。检查逻辑只认适配器回答的七个问题（注释、代码块、图引用、文献引用、标签、引入、切节），Typst / LaTeX / Markdown 各实现一份。
-6. **按节判定，不按文件累加**。列表过多、空章节都以「一节」为单位：独立章节文件整体算一节，单文件论文按最高级标题切节。按整份文件累加会把「每节三项、四节共十二项」误报成列表过多，也会让 Markdown 单文件论文完全漏检。
+3. **检查表驱动**。每项检查是一个判定函数，新增检查只加一条记录。
+4. **阶段与进度由产物推导，不存状态**。`stage` 不写进 `project.json`，翻译进度也不存——按译文文件里有没有对应正文推导；工作区配置（源文/译文/语言/引擎）是唯一落盘的状态。
+5. **引擎无关**。检查逻辑只认适配器回答的九个问题（注释、代码块、图引用、文献引用、标签、引入、切节、公式、代码块提取），Typst / LaTeX / Markdown 各实现一份；翻译检查复用同一批适配器。
+6. **按节判定，不按文件累加**。列表过多、空章节、翻译对齐都以「一节」为单位：独立章节文件整体算一节，单文件论文按最高级标题切节。按整份文件累加会把「每节三项、四节共十二项」误报成列表过多，也会让 Markdown 单文件论文完全漏检。
 
 ## 4. 模块与职责
 
 | 模块 | 文件 | 职责 |
 |---|---|---|
-| 入口 | `src/index.ts` | 导出 `name` / `inject` / `Config` / `apply`，注册四个工具 |
+| 入口 | `src/index.ts` | 导出 `name` / `inject` / `Config` / `apply`，注册七个工具 |
 | 配置 | `src/config.ts` | Schemastery schema |
-| 类型 | `src/types.ts` | 项目配置、登记表、问题、阶段的数据结构 |
+| 类型 | `src/types.ts` | 项目配置、登记表、术语表、文献库、翻译工作区、问题、阶段的数据结构 |
 | 错误 | `src/errors.ts` | `MathModelError` 与 `MMA_*` 错误码 |
 | 项目 | `src/project.ts` | 读写 `.mma/project.json`；生成骨架；输入校验 |
 | 登记表 | `src/registry.ts` | `results/registry.json` 的读、按 `key` upsert、输入校验 |
+| 术语表 | `src/glossary.ts` | `.mma/glossary.json` 的读、按 `term` upsert、术语命中判定 |
+| 文献库 | `src/library/registry.ts` | `library/papers.json` 的读、按 `key` upsert、输入校验、DOI/标题归一化 |
+| 文献检查 | `src/library/checks.ts` | `LIT_FILE_MISSING` / `LIT_DUPLICATE` / `LIT_BIB_UNTRACKED` |
+| 翻译工作区 | `src/translate/workspace.ts` | `.mma/translate.json` 读写校验；源文/译文（文件或目录）加载配对 |
+| 翻译分段 | `src/translate/segments.ts` | 章节/段落语义单元切分；公式归一化与掩码 |
+| 翻译检查 | `src/translate/checks.ts` | 九项 `TRANSLATE_*` 检查 |
 | 规范 | `src/guides.ts` | 按主题返回 `guides/*.md` |
 | 数值 | `src/numbers.ts` | 从正文扫数；按有效数字比对 |
 | 适配器 | `src/paper/adapter.ts`、`src/paper/adapters.ts` | 适配器接口与三种引擎的实现 |
 | 检查 | `src/checks/*.ts` | 文本、图表、引入、数值、引用、标签、摘要、阶段八组检查与检查表 |
 | 引入 | `src/checks/includes.ts` | `INCLUDE_MISSING`：`#include` / `\input` 目标是否存在 |
 | 标签 | `src/checks/labels.ts` | `LABEL_UNRESOLVED`：`\ref` 系列能否找到 `\label` |
-| 总装 | `src/inspect.ts` | 读论文、跑检查、推导阶段、汇总 |
-| 工具 | `src/tools/*.ts` | 四个工具定义与共享 schema |
+| 总装 | `src/inspect.ts` | 读论文/翻译工作区/文献库，跑检查，推导阶段，按 scope 汇总 |
+| 工具 | `src/tools/*.ts` | 七个工具定义与共享 schema |
 
 ## 5. 关键接口
 
@@ -90,7 +100,7 @@ type ProjectConfig = {            // .mma/project.json
   language: 'zh' | 'en'
   engine: 'typst' | 'latex' | 'markdown'
   subProblems?: number            // 子问题数；未定可省略
-  dirs: { reports; code; figures; results; paper }   // 均为相对项目根的路径
+  dirs: { reports; code; figures; results; paper; library }   // 均为相对项目根；library 旧配置缺省补 'library'
   paperMain: string               // 相对项目根，如 paper/main.typ
 }
 
@@ -103,6 +113,37 @@ type RegistryEntry = {            // results/registry.json 的 entries[] 元素
   source: string                  // 产生该值的脚本，相对项目根
   note?: string
   recordedAt: string              // ISO 8601
+}
+
+type GlossaryEntry = {            // .mma/glossary.json 的 entries[] 元素
+  term: string                    // 源文术语，≤100 字符
+  translation: string             // 规定译法，≤200 字符
+  note?: string
+  recordedAt: string              // ISO 8601
+}
+
+type LibraryEntry = {             // library/papers.json 的 entries[] 元素
+  key: string                     // 同 KEY_PATTERN，兼作 bib 键，如 smith2024deep
+  title: string                   // 原样照抄，≤300 字符
+  authors: string[]               // 每位作者一项，1–50 项
+  year: number                    // 1500–2100 整数
+  venue?: string
+  doi?: string                    // 必须 ^10\.\d{4,9}\/
+  url?: string                    // 必须 http(s)://
+  file?: string                   // 项目内相对路径，通常在 library/ 下
+  tags?: string[]
+  status?: 'unread' | 'reading' | 'read'
+  note?: string
+  registeredAt: string            // ISO 8601
+}
+
+type TranslateConfig = {          // .mma/translate.json
+  version: 1
+  source: string                  // 相对项目根，文件或目录
+  target: string                  // 相对项目根，与 source 同形态
+  targetLang: 'zh' | 'en'
+  engine: 'typst' | 'latex' | 'markdown'
+  createdAt: string               // ISO 8601
 }
 
 type Issue = {
@@ -122,11 +163,16 @@ type Issue = {
 | `mma_init` | **projectDir**, **kind**, **title**, **language**, **engine**, contest?, subProblems? | `{ projectDir, stage, created[], paperMain, next }` | 首次调用建骨架；之后只合并配置 |
 | `mma_guide` | **topic** | `{ topic, content }` | 无 |
 | `mma_record` | **projectDir**, **entries**[] | `{ stored, total, keys[] }` | 按 `key` upsert 登记表 |
-| `mma_check` | **projectDir**, scope? | `{ stage, issues[], summary }` | 无 |
+| `mma_check` | **projectDir**, scope? | `{ stage?, issues[], summary }` | 无；scope=translate 不返回 stage |
+| `mma_translate` | **projectDir**, source?, target?, targetLang?, engine? | `{ source, target, targetLang, engine, configured, totalSections, doneSections, next?, nextHint }` | 带 source/target 时写 `.mma/translate.json`；不带时只读 |
+| `mma_glossary` | **projectDir**, **entries**[] | `{ stored, total, terms[] }` | 按 `term` upsert 术语表 |
+| `mma_library` | **projectDir**, **entries**[] | `{ stored, total, keys[] }` | 按 `key` upsert 文献库 |
 
 **`mma_init` 的幂等语义**：骨架只在首次初始化时生成。之后再调用只合并配置，不新增章节文件，也不换排版引擎。理由：子问题数或引擎变了就另起一套骨架，会与已写的正文并存成两份。子问题数事后才确定时，由模型自行拆分章节。
 
-**`mma_check` 的 scope 语义**：阶段事实永远按完整产物计算，`scope` 只决定返回哪些条目——`all` 返回正文问题加阶段缺项，`stage` 只返回阶段缺项，`paper` 只返回正文问题。阶段是否齐备不应取决于调用者想看多细。`scope=paper` 而主文件不存在时抛 `MMA_PAPER_MAIN_MISSING`；其余 scope 下主文件缺失由阶段推导报告。
+**`mma_translate` 的两种形态**：带 `source` / `target` / `targetLang`（三者必须同时提供）时建立或覆盖工作区配置，`engine` 缺省继承项目；不带时查询进度。返回值里 `next` 是下一个未译章节的段落级计划（语义单元，附本节命中的术语表条目）——这是 RetainPDF「先恢复完整语义单元再翻译」经验的插件化：模型按段作业，不把一句话拆进两个单元。源文与译文可以是文件或目录；目录模式按相对路径逐文件配对，用于多文件论文的逐节翻译。译文还没落盘不是错误，所有章节都算未译。
+
+**`mma_check` 的 scope 语义**：阶段事实永远按完整产物计算，`scope` 只决定返回哪些条目——`all` 返回正文问题加阶段缺项加文献库问题，`stage` 只返回阶段缺项，`paper` 只返回正文问题，`library` 只返回文献库问题，`translate` 只返回翻译一致性问题（不返回 stage）。阶段是否齐备不应取决于调用者想看多细。`scope=paper` 而主文件不存在时抛 `MMA_PAPER_MAIN_MISSING`；`scope=translate` 而工作区未建立时抛 `MMA_NO_WORKSPACE`；其余 scope 下主文件缺失由阶段推导报告。
 
 `mma_guide` 的 `topic` 与对应文件：
 
@@ -141,8 +187,10 @@ type Issue = {
 | `paper-structure` | `guides/paper-structure.md` | 章节组织、摘要最后写、图表位置 |
 | `writing` | `guides/writing.md` | 学术表达、避免列表式写作、润色检查表 |
 | `references` | `guides/references.md` | 引用格式与文献核验 |
+| `translation` | `guides/translation.md` | 翻译工作流、语义单元、数字/公式/代码/引用保真、中英约定 |
+| `literature` | `guides/literature.md` | 文献登记纪律、阅读状态、与 bib 的对应 |
 
-`mma_check` 的检查项：
+`mma_check` 的检查项（论文部分）：
 
 | code | severity | 判定 |
 |---|---|---|
@@ -161,6 +209,30 @@ type Issue = {
 | `NUMBER_UNTRACKED` | warn | 正文里 ≥`untrackedMinDigits` 位有效数字的数不在登记表内（附录与代码文件不计） |
 | `SECTION_EMPTY` | warn | 章节只有标题，没有正文 |
 | `LIST_HEAVY` | warn | 单节列表项超过 `listLimit` |
+
+翻译检查项（`scope=translate`，源文/译文按章节顺序对齐，判定口径取自 RetainPDF 的质量闸门）：
+
+| code | severity | 判定 |
+|---|---|---|
+| `TRANSLATE_SEGMENT_MISSING` | error | 译文文件缺失、源文章节没有对应译文节、译文对应节没有正文 |
+| `TRANSLATE_TRUNCATED` | error | 源文节散文 ≥200 字符而译文不足其 15%（英译中长度比经验值 0.3–0.6，阈值取下界） |
+| `TRANSLATE_NUMBER_CHANGED` | error | 源文节的数值在译文节里找不到；认万/亿/万亿/thousand–trillion 量级归一、百分数两种口径；0–10 裸整数豁免（「第 3 步」译「第三步」是合法行文） |
+| `TRANSLATE_MATH_CHANGED` | error | 源文节的公式（排版减号归一、空白折叠后比对）不在译文节的公式集合里；Markdown 的金额写法（`$100 and $200`）由守卫排除 |
+| `TRANSLATE_CODE_CHANGED` | error | 源文代码块（含 LaTeX verbatim 类环境）不在译文代码块集合里（trim 与换行归一后比对） |
+| `TRANSLATE_CITE_MISSING` | error | 源文引用键（`@key` / `\cite{}` / `[@key]`）不在译文引用键集合里 |
+| `TRANSLATE_LABEL_MISSING` | error | 源文定义的标签不在译文定义集合里 |
+| `TRANSLATE_TERM_MISSING` | warn | 术语表条目的源词出现在源文某节，规定译法没出现在对应译文节（ASCII 词按词边界匹配） |
+| `TRANSLATE_LEFTOVER` | warn | 译英目标下译文节中文占比 >5%；译中目标下源文节是成段文字（字母占比 ≥0.4、≥60 字符）而译文节中文占比 <10% |
+
+文献检查项（`scope=library`；文献库为空时零输出）：
+
+| code | severity | 判定 |
+|---|---|---|
+| `LIT_FILE_MISSING` | error | 登记的 `file` 路径越界或文件不存在 |
+| `LIT_DUPLICATE` | warn | 同 DOI（去前缀归一）或同标题（小写、去标点空白）登记了不同 key |
+| `LIT_BIB_UNTRACKED` | warn | 文献表定义的键（bib 条目、`\bibitem`）不在文献库；论文主文件缺失时跳过 |
+
+**翻译对齐规则**：章节切分与论文检查同口径（掩代码块后按最高级标题，导言与 Typst/LaTeX 引入骨架不算章节），源文与译文按「文件配对 → 章节序号」对齐；译文多出的章节不罚，缺的报 `TRANSLATE_SEGMENT_MISSING`。数值扫描在「掩代码块、掩公式、去注释」后的散文上进行——公式里的数归公式检查管，不重复追。
 
 **数值比对规则**：论文里的数与登记值四舍五入到 d 位有效数字后相同即视为一致。d 取配置值与登记值自身精度中较小者；整数按写出的全部位数计（100 记 3 位），小数忽略前导零（0.05 记 1 位）。符号参与比对：`-0.87` 与 `0.87` 不同，排版用的 `−`（U+2212）与全角 `－`（U+FF0D）先归一化成 ASCII，全角数字与全角标点（`１２３．４５`、`９５％`）同样先归一化成半角再扫。百分数按两种口径都比一次：正文写「95%」时，登记成 `95` 或 `0.95` 都算一致。附录、数据与代码文件中的数不参与追踪，判定看目录名与文件名的整词（appendix / data），不按路径子串，免得 `metadata.typ` 这类文件整篇漏检。
 
@@ -184,8 +256,8 @@ interface Config {
 ### 5.4 错误约定
 
 - 参数违反 schema 表达不了的约束 → `ToolArgsError`（`INVALID_ARGS`），一次列出全部违规。
-- 预期失败 → `MathModelError`（本包唯一的错误类，继承 `HarnessError`），`code` 取 `MMA_NOT_INITIALIZED`、`MMA_INVALID_PROJECT`、`MMA_UNKNOWN_TOPIC`、`MMA_PAPER_MAIN_MISSING`、`MMA_FS_IO_ERROR` 之一。
-- Node errno 失败转换为 `MMA_FS_IO_ERROR`，原错误留在 `cause`。
+- 预期失败 → `MathModelError`（本包唯一的错误类，继承 `HarnessError`），`code` 取 `MMA_NOT_INITIALIZED`、`MMA_INVALID_PROJECT`、`MMA_UNKNOWN_TOPIC`、`MMA_PAPER_MAIN_MISSING`、`MMA_NO_WORKSPACE`、`MMA_FS_IO_ERROR` 之一。
+- Node errno 失败转换为 `MMA_FS_IO_ERROR`，原错误留在 `cause`；翻译源文件不存在除外——那是配置错误，报 `MMA_INVALID_PROJECT`。
 - 遵守 `exec.signal`；取消时让 `AbortError` 原样传播。
 
 ## 6. 工作流程
@@ -204,6 +276,24 @@ interface Config {
 ```
 
 任一阶段可单独使用：只要跑分析、只写论文、只校验都已存在的项目都可以。
+
+附加工作流，与六阶段流水线相互独立：
+
+```
+翻译（外文精读或自稿换语）
+① mma_init          一个项目可以只是「文献翻译」用途（kind=paper, engine=markdown）
+② 模型用 bash 把 PDF 转成 Markdown（pymupdf / MinerU / pdftotext）
+③ mma_translate(source, target, targetLang)
+                     得到章节与段落计划
+④ mma_glossary       登记全文高频术语的固定译法
+⑤ 按段落逐段翻译写进译文；每 3–5 节 mma_check(scope="translate") 逐条修
+⑥ 全文译完再全量查一次
+
+文献整理
+① mma_library        开始读一篇就登记（key/title/authors/year，能确认的补 doi/venue/file）
+② PDF 放 library/，路径登记进 file 字段
+③ 写作时只引登记过的键；mma_check 的 all/library scope 会核对 bib 覆盖
+```
 
 ## 7. 目录结构
 
@@ -224,6 +314,14 @@ dsh-mathmodel/
 │   ├── fs.ts                 # 文件读写与 errno 转换
 │   ├── project.ts
 │   ├── registry.ts
+│   ├── glossary.ts           # 术语表（.mma/glossary.json）
+│   ├── library/
+│   │   ├── registry.ts       # 文献库（library/papers.json）
+│   │   └── checks.ts         # LIT_* 三项检查
+│   ├── translate/
+│   │   ├── workspace.ts      # 翻译工作区（.mma/translate.json）与源文/译文配对
+│   │   ├── segments.ts       # 语义单元切分、公式归一化与掩码
+│   │   └── checks.ts         # TRANSLATE_* 九项检查
 │   ├── guides.ts
 │   ├── numbers.ts
 │   ├── inspect.ts
@@ -246,10 +344,13 @@ dsh-mathmodel/
 │       ├── init.ts
 │       ├── guide.ts
 │       ├── record.ts
-│       └── check.ts
-├── guides/                   # 规范知识，随包分发，全部原创
+│       ├── check.ts
+│       ├── translate.ts
+│       ├── glossary.ts
+│       └── library.ts
+├── guides/                   # 规范知识，随包分发，全部原创（含 translation.md、literature.md）
 ├── examples/                 # 对话示例与最小样例项目
-├── test/                     # 43 个用例，不需要启动 dsh
+├── test/                     # 58 个用例，不需要启动 dsh
 └── README.md
 ```
 
@@ -280,14 +381,16 @@ dsh --profile __PROFILE__
 
 **扩展**：
 
-- 加一条检查：在 `src/checks/` 写一个 `{ code, severity, run }`，加进检查表，在 `IssueCode` 登记 code。
+- 加一条检查：论文检查在 `src/checks/` 写一个 `{ code, severity, run }` 加进检查表；翻译检查在 `src/translate/checks.ts` 加一个判定函数进 `runTranslateChecks`；文献检查在 `src/library/checks.ts`。都别忘了在 `IssueCode` 登记 code。
 - 加一个规范主题：在 `guides/` 放一个 Markdown，登记进 `GUIDE_TOPICS`。
-- 换排版引擎：在 `src/paper/adapters.ts` 实现适配器，`adapterFor` 按引擎分派；切节可以直接复用 `splitByHeadings`。
+- 换排版引擎：在 `src/paper/adapters.ts` 实现适配器，回答九问（注释、代码块、图、文献、标签、引入、切节、公式、代码块提取），`adapterFor` 按引擎分派；翻译检查自动复用。
 - 自带赛事模板：模板留在用户项目里，插件不感知。
 
 ## 10. 相对参考项目的继承与改进
 
-参考：`ZF3373/MathModelAgent`（`main` 分支为纯 SKILLS，README 声明"请勿商业用途"）。只继承流程思路与阶段划分，不复制其技能文本、模板与绘图脚本。
+两个参考项目都只继承设计思想，不复制其代码、模板与文本。
+
+**MathModelAgent**（`ZF3373/MathModelAgent`，`main` 分支为纯 SKILLS，README 声明"请勿商业用途"）——建模流水线的来源：
 
 | 维度 | 参考项目 | 本插件 |
 |---|---|---|
@@ -296,9 +399,25 @@ dsh --profile __PROFILE__
 | 阶段硬规则 | 写在技能正文里 | 继承规则，放进 `guides/` 从零重写 |
 | 验收 | bash 脚本 + 模型逐项目检 | 表驱动检查，返回带稳定 `code` 的问题清单 |
 | 数值一致性 | 模型对照 `RESULTS_REPORT.md` | JSON 登记表为唯一事实来源，按有效数字比对 |
-| 知识加载 | 30KB 规范整篇可读 | 按主题取，九个文件 |
+| 知识加载 | 30KB 规范整篇可读 | 按主题取，十一个文件 |
 | 模板 | 内置 17 套 Typst / LaTeX 模板 | 不内置，引擎中立，用户自带 |
 | 依赖 | 桌面版或 Python + Node + Redis | 一个 bundle，零运行时第三方依赖 |
+
+**RetainPDF**（`ZF3373/retain-pdf`，PDF 保留排版翻译，MIT）——翻译与文献两块能力的思想来源。它的完整翻译流水线（OCR → document.v1 IR → 翻译 → Typst overlay 渲染）依赖 PyMuPDF/Pikepdf/Ghostscript 等重依赖，不适合插件形态；本插件取的是其中**纯文本规则层**的经验：
+
+| RetainPDF 的机制 | 本插件的对应实现 |
+|---|---|
+| 语义单元：先恢复完整段落再翻译，绝不逐框翻译 | `mma_translate` 返回段落级计划（章节 → 段），模型按段作业 |
+| 数字保真「宁漏勿误」：量级词/百分号/年代全做数值归一后比对 | `TRANSLATE_NUMBER_CHANGED`：万/亿/万亿/thousand–trillion 归一、百分数两口径、0–10 裸整数豁免 |
+| 公式 token 化保护 + 集合差校验 | `TRANSLATE_MATH_CHANGED`：源文/译文各自提取公式（先行间后行内、金额守卫），归一化后集合比对 |
+| 代码保护四道防线 | `TRANSLATE_CODE_CHANGED`：代码块（含 verbatim 类环境）trim 归一后集合比对；翻译规范明令代码不翻 |
+| placeholder inventory 检查（占位符集合差） | 同思路用于引用键与标签：`TRANSLATE_CITE_MISSING` / `TRANSLATE_LABEL_MISSING` |
+| 术语表（preserve/canonical 分级 + 词边界匹配） | `mma_glossary` + `TRANSLATE_TERM_MISSING`（ASCII 词按词边界，中文按包含） |
+| english_residue / 截断检测（长度比 <0.15 报错） | `TRANSLATE_LEFTOVER`（按文字体系判定，数据表豁免）/ `TRANSLATE_TRUNCATED`（≥200 字符且 <15%） |
+| 图书馆：元数据登记、去重、文件管理 | `mma_library` + `LIT_FILE_MISSING` / `LIT_DUPLICATE` / `LIT_BIB_UNTRACKED` |
+| 质量兜底与 prompt 预算分离、规则先行 LLM 兜底 | 不适用（插件不调模型）；翻译执行本身仍由宿主模型完成，插件只做计划与核对 |
+
+**边界声明**：本插件不做 PDF 解析、版面分析与保留排版渲染——那是 RetainPDF 的领域，且需要重依赖；PDF → Markdown 的前置转换由模型用 bash 调外部工具完成。规范文本（`guides/translation.md`、`guides/literature.md`）全部原创。
 
 ## 11. 验证状态
 
@@ -329,7 +448,31 @@ dsh --profile __PROFILE__
 
 ## 13. 版本变更记录
 
-### 0.1.2（当前）
+### 0.2.0（当前）
+
+**新增能力**：参考 ZF3373/retain-pdf 的论文翻译与论文整理功能，新增翻译工作台与文献库（详见第 10 节）。
+
+| 变更 | 内容 |
+|---|---|
+| 新工具 `mma_translate` | 翻译工作区（`.mma/translate.json`）：指定源文/译文（文件或目录）/译文语言/引擎；不带参数返回进度与下一个未译章节的段落级计划（附本节命中的术语）。译文未落盘不是错误；目录模式按相对路径逐文件配对 |
+| 新工具 `mma_glossary` | 术语表（`.mma/glossary.json`），按 `term` upsert；`mma_translate` 的计划会把本节命中的术语带出来 |
+| 新工具 `mma_library` | 文献库（`library/papers.json`），按 `key` upsert；`dirs.library` 为新增目录（旧配置缺省补 `library`） |
+| `mma_check` 新 scope | `translate`（九项 `TRANSLATE_*` 检查，不返回 stage）、`library`（三项 `LIT_*` 检查）；`all` 并入文献库检查 |
+| 适配器七问 → 九问 | 新增 `mathSpans`（公式分段：Typst `$…$`、LaTeX `$$…$$`/`\[…\]`/公式环境/`$…$`/`\(…\)`，先掩转义 `\$`、先认行间再认行内）与 `codeBlocks`（围栏/verbatim 类环境的定界内容）；LaTeX verbatim 掩码补上 `[opts]` |
+| 错误码 | 新增 `MMA_NO_WORKSPACE`（scope=translate 而工作区未建立）；翻译源文件不存在报 `MMA_INVALID_PROJECT` 而非 IO 错误 |
+| 规范 | `guides/translation.md`、`guides/literature.md` 两个新主题（原创） |
+| `INTERNAL_LEAK` | 工具名模式扩到七个工具；内部文件名补 `papers.json`、`glossary.json` |
+
+**翻译检查的关键取舍**（写实现时定下的口径）：
+
+- 数字比对在「掩代码块、掩公式、去注释」后的散文上做——公式里的数归 `TRANSLATE_MATH_CHANGED` 管；豁免 0–10 裸整数（「第 3 步」译「第三步」是合法行文，追着报全是噪声）。
+- Markdown 行内公式的金额守卫：纯数字内容、数字开头跟英文词且不含反斜杠的候选不算公式——宁可漏认（少查一段）不可误认（错报散文）。
+- 章节对齐与论文检查同口径：Typst/LaTeX 无标题的引入骨架不算章节（否则只有 `#include` 的主文件会被当成一节要求翻译）。
+- 译文未落盘、译文缺少对应文件都只报 `TRANSLATE_SEGMENT_MISSING`，其余检查跳过该配对。
+
+**验证**：G2 类型检查 0 错误；58 个用例全绿（43 → 58），覆盖翻译工作区两种形态、九项翻译检查的正反例、文献三项检查、术语命中注入、错误路径。G4/G6 待跑。
+
+### 0.1.2
 
 **修的缺陷**
 

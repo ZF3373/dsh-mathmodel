@@ -22,6 +22,26 @@ export type LabelRef = {
   line: number
 }
 
+/** 论文里的一段数学：content 是定界符之间的内容（不含定界符）。 */
+export type MathSpan = {
+  content: string
+  /** 定界符所在行号，1 起始 */
+  line: number
+  /** 行间公式（$$…$$、\[…\]、公式环境、Typst 的 `$ x $`） */
+  display: boolean
+  /** 整个定界片段在输入文本里的起点（含定界符），供掩码复用 */
+  start: number
+  /** 片段终点（不含） */
+  end: number
+}
+
+/** 论文里的一个代码块：content 是定界符之间的内容（不含定界符）。 */
+export type CodeBlock = {
+  content: string
+  /** 定界符所在行号，1 起始 */
+  line: number
+}
+
 /** 引入的源文件：Typst `#include "x.typ"`、LaTeX `\input{x}`。 */
 export type IncludeRef = {
   /** 原样写出的目标路径 */
@@ -41,9 +61,9 @@ export type PaperSection = {
 }
 
 /**
- * 排版引擎适配器。每种引擎只回答七个问题：注释在哪、代码块在哪、
- * 图在哪引用、文献怎么引、标签怎么定义与引用、源文件怎么引入、怎样切成节。
- * 检查项本身与引擎无关。
+ * 排版引擎适配器。每种引擎只回答九个问题：注释在哪、代码块在哪、
+ * 图在哪引用、文献怎么引、标签怎么定义与引用、源文件怎么引入、怎样切成节、
+ * 公式在哪、代码块的定界内容是什么。检查项本身与引擎无关。
  */
 export type PaperAdapter = {
   engine: 'typst' | 'latex' | 'markdown'
@@ -74,6 +94,13 @@ export type PaperAdapter = {
    * 否则一个 `== 小节` 就会被当成一个空章节。没有标题时整篇算一节。
    */
   sections: (text: string) => PaperSection[]
+  /**
+   * 数学分段。调用方保证已掩掉代码块；实现先认行间公式（掩掉）再认行内，
+   * 避免把 `$$a$$` 拆成两个行内公式。内容不含定界符。
+   */
+  mathSpans: (text: string) => MathSpan[]
+  /** 代码块的定界内容（不含 ``` 或环境名）。调用方保证输入是原文本。 */
+  codeBlocks: (text: string) => CodeBlock[]
 }
 
 /** 把 [start, end) 换成等长空白，只保留换行。 */

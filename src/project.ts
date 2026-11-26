@@ -16,6 +16,7 @@ export const DEFAULT_DIRS = {
   figures: 'figures',
   results: 'results',
   paper: 'paper',
+  library: 'library',
 } as const
 
 export type InitInput = {

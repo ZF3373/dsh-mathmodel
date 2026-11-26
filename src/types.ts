@@ -11,6 +11,8 @@ export type ProjectDirs = {
   figures: string
   results: string
   paper: string
+  /** 文献库：PDF 与 papers.json。旧版 project.json 没有这一项，读取时补默认值。 */
+  library: string
 }
 
 /** `.mma/project.json` 的内容。项目目录即状态，阶段不在这里存。 */
@@ -51,6 +53,66 @@ export type Registry = {
   entries: RegistryEntry[]
 }
 
+export type LibraryStatus = 'unread' | 'reading' | 'read'
+
+export type LibraryEntry = {
+  /** 文献键，同时作为 bib 键使用，匹配 KEY_PATTERN，如 smith2024deep */
+  key: string
+  title: string
+  /** 每位作者一项 */
+  authors: string[]
+  year: number
+  venue?: string
+  doi?: string
+  url?: string
+  /** 文献文件（PDF 等），相对项目根，通常在 library/ 下 */
+  file?: string
+  tags?: string[]
+  status?: LibraryStatus
+  note?: string
+  /** ISO 8601 */
+  registeredAt: string
+}
+
+export type LibraryEntryInput = Omit<LibraryEntry, 'registeredAt'>
+
+export type Library = {
+  version: 1
+  entries: LibraryEntry[]
+}
+
+export type GlossaryEntry = {
+  /** 源文里的术语 */
+  term: string
+  /** 译文里必须使用的译法 */
+  translation: string
+  note?: string
+  /** ISO 8601 */
+  recordedAt: string
+}
+
+export type GlossaryEntryInput = Pick<GlossaryEntry, 'term' | 'translation'> & { note?: string }
+
+export type Glossary = {
+  version: 1
+  entries: GlossaryEntry[]
+}
+
+/** 翻译工作区配置。源文与译文可以是文件或目录（目录时按相对路径逐文件配对）。 */
+export type TranslateConfig = {
+  version: 1
+  /** 相对项目根 */
+  source: string
+  /** 相对项目根 */
+  target: string
+  /** 译文语言 */
+  targetLang: Language
+  /** 源文与译文共用的排版引擎 */
+  engine: Engine
+  /** ISO 8601 */
+  createdAt: string
+}
+
 export type Severity = 'error' | 'warn'
 
 export type IssueCode =
@@ -69,6 +131,18 @@ export type IssueCode =
   | 'INCLUDE_MISSING'
   | 'ABSTRACT_NO_VALUE'
   | 'STAGE_INCOMPLETE'
+  | 'TRANSLATE_SEGMENT_MISSING'
+  | 'TRANSLATE_TRUNCATED'
+  | 'TRANSLATE_NUMBER_CHANGED'
+  | 'TRANSLATE_MATH_CHANGED'
+  | 'TRANSLATE_CODE_CHANGED'
+  | 'TRANSLATE_CITE_MISSING'
+  | 'TRANSLATE_LABEL_MISSING'
+  | 'TRANSLATE_TERM_MISSING'
+  | 'TRANSLATE_LEFTOVER'
+  | 'LIT_FILE_MISSING'
+  | 'LIT_DUPLICATE'
+  | 'LIT_BIB_UNTRACKED'
 
 export type Issue = {
   code: IssueCode

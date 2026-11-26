@@ -15,7 +15,7 @@ import type { PaperContext } from '../src/checks/types.js'
 import type { ProjectConfig, Registry, RegistryEntry } from '../src/types.js'
 import { withTempDir } from './helpers.js'
 
-const DIRS = { reports: 'reports', code: 'code', figures: 'figures', results: 'results', paper: 'paper' }
+const DIRS = { reports: 'reports', code: 'code', figures: 'figures', results: 'results', paper: 'paper', library: 'library' }
 const PROJECT: ProjectConfig = { version: 1, title: 'T', kind: 'contest', language: 'zh', engine: 'typst', dirs: DIRS, paperMain: 'paper/main.typ' }
 const OPTIONS = { valueMatchDigits: 4, listLimit: 6, untrackedMinDigits: 5 }
 

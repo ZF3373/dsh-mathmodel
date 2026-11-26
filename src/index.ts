@@ -5,6 +5,9 @@ import { checkTool } from './tools/check.js'
 import { guideTool } from './tools/guide.js'
 import { initTool } from './tools/init.js'
 import { recordTool } from './tools/record.js'
+import { translateTool } from './tools/translate.js'
+import { glossaryTool } from './tools/glossary.js'
+import { libraryTool } from './tools/library.js'
 import type { ToolOptions } from './tools/shared.js'
 
 export const name = 'mathmodel'
@@ -25,4 +28,7 @@ export function apply(ctx: Context, config: Config) {
   ctx.tools.register(guideTool(defaultGuidesDir()))
   ctx.tools.register(recordTool())
   ctx.tools.register(checkTool(options))
+  ctx.tools.register(translateTool())
+  ctx.tools.register(glossaryTool())
+  ctx.tools.register(libraryTool())
 }

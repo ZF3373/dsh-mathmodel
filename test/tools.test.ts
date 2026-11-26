@@ -7,6 +7,9 @@ import { initTool } from '../src/tools/init.js'
 import { guideTool } from '../src/tools/guide.js'
 import { recordTool } from '../src/tools/record.js'
 import { checkTool } from '../src/tools/check.js'
+import { translateTool } from '../src/tools/translate.js'
+import { glossaryTool } from '../src/tools/glossary.js'
+import { libraryTool } from '../src/tools/library.js'
 import { SAMPLE_PROJECT, withTempDir } from './helpers.js'
 
 const OPTIONS = { valueMatchDigits: 4, listLimit: 6, maxIssues: 200, untrackedMinDigits: 5 }
@@ -23,9 +26,20 @@ function render<V>(tool: ToolDefinition): (args: unknown, value: V) => Array<{ t
   return tool.output.render as unknown as (args: unknown, value: V) => Array<{ type: string; text: string }>
 }
 
-test('四个工具的名字面向模型，每个参数都带说明', () => {
-  const tools = [initTool(OPTIONS), guideTool(GUIDES), recordTool(), checkTool(OPTIONS)]
-  assert.deepEqual(tools.map((tool) => tool.name), ['mma_init', 'mma_guide', 'mma_record', 'mma_check'])
+test('七个工具的名字面向模型，每个参数都带说明', () => {
+  const tools = [
+    initTool(OPTIONS),
+    guideTool(GUIDES),
+    recordTool(),
+    checkTool(OPTIONS),
+    translateTool(),
+    glossaryTool(),
+    libraryTool(),
+  ]
+  assert.deepEqual(
+    tools.map((tool) => tool.name),
+    ['mma_init', 'mma_guide', 'mma_record', 'mma_check', 'mma_translate', 'mma_glossary', 'mma_library'],
+  )
   for (const tool of tools) {
     assert.ok(tool.description.length > 20)
     const properties = tool.parameters.properties as Record<string, { description?: unknown }>

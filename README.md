@@ -1,32 +1,44 @@
 # dsh-mathmodel
 
-面向数学建模竞赛与科研论文写作的 DeepSeek Harness（dsh）组合包：四个工具，管流程、管数值、管校验。
+面向数学建模竞赛与科研论文写作的 DeepSeek Harness（dsh）组合包：七个工具，管流程、管数值、管校验，也管翻译与文献。
 
-> 它不替模型建模、写代码、写论文——这些 dsh 内置的 bash / 文件 / web 加模型本身已经能做。
-> 它只补模型做不稳的部分：阶段产物是否齐备、论文数值是否有据、图表引用是否成立。
+> 它不替模型建模、写代码、写论文、做翻译——这些 dsh 内置的 bash / 文件 / web 加模型本身已经能做。
+> 它只补模型做不稳的部分：阶段产物是否齐备、论文数值是否有据、图表引用是否成立、
+> 译文有没有改数字丢公式、引用的文献是否真实存在。
 >
 > 本包是 dsh 组合包（bundle），被 profile 列出时才激活。GitHub 仓库话题请带 `dsh-plugin`，这是官方唯一的发现机制。
 
 ## 验证过的内容
 
-在 dsh `0.2.2-rc.5` 上实测：从 GitHub 按 commit 冷装，经 `allowBuilds` 授权后构建成功；四个工具在宿主工具表中注册并可调用；参数错误与未初始化错误在工具结果里保留了 `name` 与 `code`。
+在 dsh `0.2.2-rc.5` 上实测：从 GitHub 按 commit 冷装，经 `allowBuilds` 授权后构建成功；工具在宿主工具表中注册并可调用；参数错误与未初始化错误在工具结果里保留了 `name` 与 `code`。0.1.x 的三轮实测记录见 [design.md](design.md) 第 11 节。
 
-第二轮（0.1.x 完善版）另外实测：临时 profile 里用 tarball 安装，探针在宿主 `ToolsService` 中逐个调用四个工具全部成功；`project.json` 里 `engine` 写成非法值时返回 `MathModelError` / `MMA_INVALID_PROJECT`；负值与百分数不再误报 `VALUE_MISSING`；`CITE_UNRESOLVED` / `CITE_UNUSED` / `ABSTRACT_NO_VALUE` 按预期报出；单节列表多的场景不误报 `LIST_HEAVY`。
+0.2.0 新增翻译与文献两块能力：58 个用例覆盖翻译工作区、九项翻译检查（漏译、截断、数值保真、公式保真、代码保护、引用键、标签、术语、残留）、文献库三项检查与全部参数手查，`pnpm test` 全绿。
 
-第三轮（0.1.2）修的是代码审查发现的漏扫与误定位：全角数字与全角标点此前扫不出数（摘要里的全角数字还会被误判成「摘要没有数值」），Markdown 图片路径带空格时整张图被漏掉，代码块里照抄的引用会被当成正文引用，登记表里的坏条目会让整个 `mma_check` 崩成 `TypeError`。新增 `INCLUDE_MISSING` 与 `LABEL_UNRESOLVED` 两项检查，适配器从五问扩到七问（标签、引入）。本轮同样在临时 profile 里用 tarball 装 0.1.2 跑过探针：四个工具正常注册，全角数字不再误报 `VALUE_MISSING`，缺失的 `#include` 与 `\ref` 各自报出，带空格的 Markdown 图片路径零问题，坏登记表返回 `MathModelError` / `MMA_INVALID_PROJECT`。详见 [design.md](design.md) 第 13 节。
+未实测：模型在对话里主动调用工具（验证用的测试 profile 没有模型密钥，改为直接调用工具）。
 
-未实测：模型在对话里主动调用工具（验证用的测试 profile 没有模型密钥，改为在宿主里直接调用工具）。
-
-## 四个工具
+## 七个工具
 
 | 工具 | 做什么 | 何时调用 |
 |---|---|---|
 | `mma_init` | 建项目骨架与论文章节，写 `.mma/project.json`；重复调用只合并配置 | 开始一个新题目 |
-| `mma_guide` | 按主题返回建模与写作规范：流程、赛题解读、选模型、编码、图表、结果分析、章节、表达、引用 | 进入每个阶段之前 |
+| `mma_guide` | 按主题返回规范：流程、赛题解读、选模型、编码、图表、结果分析、章节、表达、引用、翻译、文献 | 进入每个阶段之前 |
 | `mma_record` | 把关键数值登记到 `results/registry.json`，按 `key` 覆盖 | 每跑出一个要写进论文的数 |
-| `mma_check` | 推导当前阶段，并逐条返回论文问题（带 `code` 与修法） | 每写完一节、交稿前 |
+| `mma_check` | 推导当前阶段，并逐条返回论文/翻译/文献问题（带 `code` 与修法） | 每写完一节、每译完一批、交稿前 |
+| `mma_translate` | 建立或查看翻译工作区：源文/译文/译文语言，返回段落级翻译计划与进度 | 开始翻译前；每译完一批查询下一节 |
+| `mma_glossary` | 登记术语表（源文术语 → 规定译法），按 `term` 覆盖 | 动笔翻译之前 |
+| `mma_library` | 登记文献元数据到 `library/papers.json`，按 `key` 覆盖 | 开始读一篇文献时 |
 
-`mma_check` 的检查项：
+`mma_check` 的 scope：
+
+| scope | 查什么 |
+|---|---|
+| `all`（默认） | 论文正文 + 阶段产物 + 文献库 |
+| `stage` | 只看阶段产物是否齐备 |
+| `paper` | 只查论文正文（主文件不存在会报错） |
+| `library` | 只查文献库 |
+| `translate` | 只查翻译一致性（需先用 `mma_translate` 建立工作区） |
+
+论文检查项：
 
 | code | 级别 | 含义 |
 |---|---|---|
@@ -46,18 +58,36 @@
 | `SECTION_EMPTY` | warn | 章节只有标题 |
 | `LIST_HEAVY` | warn | 单节列表项超过 `listLimit` |
 
-`INCLUDE_MISSING` 与 `LABEL_UNRESOLVED` 都针对「正文看不出来、只有编译器会报」的引用错误：前者是引入的章节文件被删了，后者是 LaTeX 标签被改掉或删掉后 `\ref` 印出「??」。`CITE_UNRESOLVED` 判定时把文献键与文档标签放在一起看——Typst 的 `@key` 两种都可能指；`CITE_UNUSED` 只统计文献表，标签不算文献。
+翻译检查项（`scope="translate"`，源文与译文按章节顺序对齐）：
 
-`SECTION_EMPTY` 与 `LIST_HEAVY` 都是**按节**判定的：`paper/sections/*.typ` 每个文件算一节，Markdown 单文件论文按二级标题切节，主文件只是引入骨架时不当作章节。所以一节里的列表多、别的节不多，不会被误报；Markdown 里空着的 `## 结论` 也能查出来。
+| code | 级别 | 含义 |
+|---|---|---|
+| `TRANSLATE_SEGMENT_MISSING` | error | 源文的文件或章节在译文中没有对应物（含没写正文的空节） |
+| `TRANSLATE_TRUNCATED` | error | 源文章节很长而译文只剩零头，疑似截断或漏译 |
+| `TRANSLATE_NUMBER_CHANGED` | error | 源文的数值在译文里找不到（万/亿/billion 等值换算与百分数两种口径都认可；0–10 裸整数豁免） |
+| `TRANSLATE_MATH_CHANGED` | error | 源文的行内/行间公式在译文中被改动或丢失（空白差异不算改动） |
+| `TRANSLATE_CODE_CHANGED` | error | 源文的代码块被翻译或改写（代码不翻译，逐字保留） |
+| `TRANSLATE_CITE_MISSING` | error | 源文的引用键在译文中丢失 |
+| `TRANSLATE_LABEL_MISSING` | error | 源文定义的标签在译文中丢失 |
+| `TRANSLATE_TERM_MISSING` | warn | 术语表里的词出现在源文，但规定的译法没出现在对应译文 |
+| `TRANSLATE_LEFTOVER` | warn | 译文残留未翻译的原文（译英看中文占比，译中看中文是否缺席；数据表段落豁免） |
 
-数值比对认负号（含排版的 `−`、全角 `－`）与全角数字标点（`１２３．４５`、`９５％` 先归一化成半角再扫），百分数「95%」对登记成 `95` 或 `0.95` 都算一致。
+文献检查项（`scope="library"`）：
 
-支持 Typst、LaTeX（xelatex）与 Markdown 三种论文源文件。典型用法见 [examples/README.md](examples/README.md)。
+| code | 级别 | 含义 |
+|---|---|---|
+| `LIT_FILE_MISSING` | error | 登记的文献文件不存在 |
+| `LIT_DUPLICATE` | warn | 同 DOI 或同题（归一化后）登记了多条 |
+| `LIT_BIB_UNTRACKED` | warn | 文献表里的键没有登记到文献库，元数据无从核对 |
+
+数值比对认负号（含排版的 `−`、全角 `－`）与全角数字标点，百分数「95%」对登记成 `95` 或 `0.95` 都算一致；翻译里的数值比对同口径，另认量级词换算。
+
+支持 Typst、LaTeX（xelatex）与 Markdown 三种论文源文件；翻译工作区的源文与译文也按这三种引擎解析（PDF 转出的文本用 markdown）。典型用法见 [examples/README.md](examples/README.md)。
 
 ## 安装
 
 ```sh
-dsh plugin --profile __PROFILE__ add github:__OWNER__/dsh-mathmodel#v0.1.2
+dsh plugin --profile __PROFILE__ add github:__OWNER__/dsh-mathmodel#v0.2.0
 ```
 
 从 GitHub 安装拉的是源码。首次 `add` 会因为 pnpm 不允许运行构建脚本而失败，`dsh` 会指出修法：
@@ -77,7 +107,7 @@ allowBuilds:
 
 | 方式 | 命令 | 说明 |
 |---|---|---|
-| tarball | `pnpm pack`，再 `dsh plugin --profile __PROFILE__ add ./dsh-mathmodel-0.1.2.tgz` | 不需要授权构建，与 GitHub 安装的形态一致 |
+| tarball | `pnpm pack`，再 `dsh plugin --profile __PROFILE__ add ./dsh-mathmodel-0.2.0.tgz` | 不需要授权构建，与 GitHub 安装的形态一致 |
 | 本地目录 | `dsh plugin --profile __PROFILE__ add ./dsh-mathmodel` | 链接方式，本包会从自己目录解析依赖而不是宿主的，只适合开发调试 |
 | GitHub | 见上 | 需要授权构建，发布后的正式安装方式 |
 
@@ -98,7 +128,7 @@ allowBuilds:
 
 | 字段 | 类型 | 默认 | 说明 |
 |---|---|---|---|
-| `valueMatchDigits` | number | `4` | 论文数值与登记值比对的有效数字位数 |
+| `valueMatchDigits` | number | `4` | 数值比对的有效数字位数（论文与翻译共用） |
 | `listLimit` | number | `6` | 单节允许的列表项上限 |
 | `maxIssues` | number | `200` | `mma_check` 一次最多返回的问题数 |
 | `untrackedMinDigits` | number | `5` | `NUMBER_UNTRACKED` 的最低有效数字位数；调大能减少年份、题号带来的噪声 |
@@ -118,14 +148,15 @@ dsh --profile __PROFILE__
 
 ```sh
 pnpm install
-pnpm test          # 43 个用例，不需要启动 dsh
+pnpm test          # 58 个用例，不需要启动 dsh
 ```
 
 ## 扩展
 
-- 加一条检查：在 `src/checks/` 写一个 `{ code, severity, run }`，加进 `src/checks/index.ts` 的检查表，并在 `src/types.ts` 的 `IssueCode` 里登记 code。
+- 加一条检查：在 `src/checks/`（论文）、`src/translate/checks.ts`（翻译）或 `src/library/checks.ts`（文献）写一个判定函数，登记进对应检查表，并在 `src/types.ts` 的 `IssueCode` 里登记 code。
 - 加一个规范主题：在 `guides/` 放一个 Markdown，登记进 `src/guides.ts` 的 `GUIDE_TOPICS`。
-- 加一种排版引擎：在 `src/paper/adapters.ts` 实现适配器，回答注释、代码块、图引用、文献引用、标签、引入、切节七个问题。
+- 加一种排版引擎：在 `src/paper/adapters.ts` 实现适配器，回答九个问题（注释、代码块、图引用、文献引用、标签、引入、切节、公式、代码块提取）。
+- 加一种翻译源格式：同上，翻译复用同一批适配器。
 
 ## 卸载
 
@@ -139,9 +170,13 @@ dsh plugin --profile __PROFILE__ remove dsh-mathmodel
 
 | 插件版本 | dsh 版本 |
 |---|---|
-| 0.1.x | `>=0.2.2-rc.5 <0.3.0-0` |
+| 0.2.x、0.1.x | `>=0.2.2-rc.5 <0.3.0-0` |
 
 运行时依赖均为 dsh 自带的包，没有第三方依赖：`@deepseek-ai/cordis ~4.1.0`、`@deepseek-ai/dsh-tools`、`@deepseek-ai/dsh-error`、`@deepseek-ai/schemastery ~3.19.0`。
+
+## 致谢
+
+翻译与文献两块能力的设计参考了同作者的开源项目 [RetainPDF](https://github.com/ZF3373/retain-pdf)（PDF 保留排版翻译）：语义单元翻译、数字保真、公式/代码保护、术语表与图书馆式文献管理的思想都来自它的实践，实现为插件形态的纯文本规则层，未复制其代码。
 
 ## 许可
 

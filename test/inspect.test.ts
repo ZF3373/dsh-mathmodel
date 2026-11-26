@@ -52,7 +52,7 @@ test('阶段由产物推导：缺什么报什么，当前阶段取第一个未�
 
     await rm(join(project, 'reports'), { recursive: true, force: true })
     const blocked = await inspectProject(project, config, OPTIONS)
-    assert.equal(blocked.stage.current, 'modeling')
+    assert.equal(blocked.stage?.current, 'modeling')
     assert.deepEqual(
       blocked.issues.filter((issue) => issue.code === 'STAGE_INCOMPLETE').map((issue) => issue.message),
       ['阶段 modeling 缺少产物：reports/ANALYSIS_MODELING_REPORT.md（赛题分析与建模报告）'],
@@ -82,7 +82,7 @@ test('scope=paper 且主文件不存在时抛 PAPER_MAIN_MISSING；其余 scope 
       assert.equal(error.code, MMA_ERROR_CODES.PAPER_MAIN_MISSING)
       return true
     })
-    assert.equal((await inspectProject(project, config, OPTIONS)).stage.current, 'writing')
+    assert.equal((await inspectProject(project, config, OPTIONS)).stage?.current, 'writing')
   })
 })
 

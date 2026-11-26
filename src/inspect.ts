@@ -4,19 +4,29 @@ import { MMA_ERROR_CODES, MathModelError } from './errors.js'
 import { listFiles, readTextFile } from './fs.js'
 import { relFromRoot, resolveInside } from './paths.js'
 import { readRegistry } from './registry.js'
+import { readGlossary } from './glossary.js'
+import { readLibrary } from './library/registry.js'
 import { adapterFor } from './paper/adapters.js'
 import type { PaperAdapter, PaperFile } from './paper/adapter.js'
 import { runPaperChecks } from './checks/index.js'
 import { listFigureFiles } from './checks/figures.js'
 import { hasAnyBody } from './checks/text.js'
 import { currentStage, evaluateStages, type StageFacts } from './checks/stage.js'
+import { runLibraryChecks } from './library/checks.js'
+import { readTranslateConfig } from './translate/workspace.js'
+import { runTranslateChecks, type TranslateCheckOptions } from './translate/checks.js'
 import type { CheckOptions, PaperContext } from './checks/types.js'
 
-/** all=阶段与正文；stage=只返回阶段缺项；paper=只返回正文问题。 */
-export type CheckScope = 'all' | 'stage' | 'paper'
+/**
+ * all=阶段+正文+文献库；stage=只返回阶段缺项；paper=只返回正文问题；
+ * library=只返回文献库问题；translate=只返回翻译一致性问题。
+ * 阶段事实永远按完整产物计算，scope 只决定返回哪些条目。
+ */
+export type CheckScope = 'all' | 'stage' | 'paper' | 'library' | 'translate'
 
 export type CheckResult = {
-  stage: StageStatus
+  /** scope=translate 时不返回阶段：翻译进度与建模流水线无关 */
+  stage?: StageStatus
   issues: Issue[]
   summary: {
     errors: number
@@ -25,7 +35,7 @@ export type CheckResult = {
   }
 }
 
-export type InspectOptions = CheckOptions & {
+export type InspectOptions = CheckOptions & TranslateCheckOptions & {
   scope: CheckScope
   maxIssues: number
 }
@@ -80,10 +90,47 @@ async function buildContext(
   }
 }
 
+/** 翻译检查；工作区未建立时抛 NO_WORKSPACE（与 paper scope 的主文件缺失同理）。 */
+async function translateIssues(
+  root: string,
+  options: InspectOptions,
+  signal?: AbortSignal,
+): Promise<Issue[]> {
+  const config = await readTranslateConfig(root, signal)
+  if (config === null) {
+    throw new MathModelError(
+      MMA_ERROR_CODES.NO_WORKSPACE,
+      '翻译工作区未建立：先用 mma_translate 指定源文与译文，再用 mma_check(scope="translate") 检查',
+    )
+  }
+  const glossary = await readGlossary(root, signal)
+  return runTranslateChecks(root, config, glossary.entries, options, signal)
+}
+
+/** 文献库检查；文献库为空时零输出，不视为错误。 */
+async function libraryIssues(
+  root: string,
+  project: ProjectConfig,
+  paper: LoadedPaper | null,
+  signal?: AbortSignal,
+): Promise<Issue[]> {
+  const library = await readLibrary(root, project.dirs.library, signal)
+  if (library.entries.length === 0) return []
+  return runLibraryChecks({
+    root,
+    project,
+    entries: library.entries,
+    files: paper?.files ?? null,
+    main: paper?.main ?? null,
+    adapter: paper?.adapter ?? null,
+  })
+}
+
 /**
  * 总装。阶段事实永远按完整产物计算，scope 只决定返回哪些条目：
  * 阶段是否齐备不应取决于调用者想看多细。
  * scope=paper 而主文件不存在时抛 PAPER_MAIN_MISSING；其余 scope 下主文件缺失由阶段推导报告。
+ * scope=translate 不碰论文与阶段，只查翻译工作区；工作区未建立抛 NO_WORKSPACE。
  */
 export async function inspectProject(
   root: string,
@@ -91,6 +138,15 @@ export async function inspectProject(
   options: InspectOptions,
   signal?: AbortSignal,
 ): Promise<CheckResult> {
+  if (options.scope === 'translate') {
+    const issues = await translateIssues(root, options, signal)
+    const truncated = issues.length > options.maxIssues
+    return {
+      issues: truncated ? issues.slice(0, options.maxIssues) : issues,
+      summary: { errors: countBy(issues, 'error'), warnings: countBy(issues, 'warn'), truncated },
+    }
+  }
+
   const paper = await loadPaper(root, project, signal)
   if (paper === null && options.scope === 'paper') {
     throw new MathModelError(MMA_ERROR_CODES.PAPER_MAIN_MISSING, `论文主文件不存在：${project.paperMain}`)
@@ -110,7 +166,7 @@ export async function inspectProject(
   }
   const stage = currentStage(await evaluateStages(root, project, facts, signal))
   const stageIssues: Issue[] =
-    stage.passed || options.scope === 'paper'
+    stage.passed || options.scope === 'paper' || options.scope === 'library'
       ? []
       : stage.missing.map((item) => ({
           code: 'STAGE_INCOMPLETE',
@@ -119,7 +175,19 @@ export async function inspectProject(
           hint: '补齐后再进入下一阶段；流程见 mma_guide(topic="workflow")',
         }))
 
-  const all = options.scope === 'stage' ? stageIssues : options.scope === 'paper' ? paperIssues : [...paperIssues, ...stageIssues]
+  const litIssues: Issue[] =
+    options.scope === 'stage' || options.scope === 'paper'
+      ? []
+      : await libraryIssues(root, project, paper, signal)
+
+  const all =
+    options.scope === 'stage'
+      ? stageIssues
+      : options.scope === 'paper'
+        ? paperIssues
+        : options.scope === 'library'
+          ? litIssues
+          : [...paperIssues, ...litIssues, ...stageIssues]
   const truncated = all.length > options.maxIssues
   return {
     stage,

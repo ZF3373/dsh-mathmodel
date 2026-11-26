@@ -18,12 +18,15 @@
 ```
 .
 ├── .mma/project.json              项目配置，由 mma_init 维护
+├── .mma/translate.json            翻译工作区，由 mma_translate 维护
+├── .mma/glossary.json             翻译术语表，由 mma_glossary 维护
 ├── reports/
 │   └── ANALYSIS_MODELING_REPORT.md  建模报告，交给编码阶段实现
 ├── code/                          求解代码，每个子问题一个入口
 ├── results/
 │   └── registry.json              结果登记表，论文数值的唯一事实来源
 ├── figures/                       论文用图，矢量 PDF 优先
+├── library/                       文献库：PDF 与 papers.json（mma_library 维护）
 └── paper/                         论文源文件
     ├── main.typ | main.tex | paper.md
     └── sections/
@@ -35,6 +38,7 @@
 2. 进入每个阶段前：`mma_guide` 取该阶段的规范。
 3. 编码阶段：每跑出一个要写进论文的数值，立即 `mma_record` 登记。
 4. 每写完一节、以及交稿前：`mma_check`。先修 error，再处理 warn。
+5. 附加工作流：翻译论文用 `mma_translate` + `mma_glossary` + `mma_check(scope="translate")`；整理文献用 `mma_library` + `mma_check(scope="library")`。规范见 `mma_guide(topic="translation")` 与 `mma_guide(topic="literature")`。
 
 ## 硬规则
 

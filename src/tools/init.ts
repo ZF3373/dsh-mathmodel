@@ -65,7 +65,7 @@ export function initTool(options: ToolOptions): ToolDefinition {
 
       const result = await initProject(args.projectDir, input, exec.signal)
       const project = await readProject(args.projectDir, exec.signal)
-      const { stage } = await inspectProject(
+      const inspected = await inspectProject(
         args.projectDir,
         project,
         {
@@ -79,7 +79,8 @@ export function initTool(options: ToolOptions): ToolDefinition {
       )
       return {
         projectDir: args.projectDir,
-        stage: stage.current,
+        // scope=stage 恒返回阶段；?? 只为类型收窄。
+        stage: inspected.stage?.current ?? 'modeling',
         created: result.created,
         paperMain: result.config.paperMain,
         next: '用 mma_guide 取 workflow、problem-analysis、modeling 三个主题的规范，然后开始分析赛题',
