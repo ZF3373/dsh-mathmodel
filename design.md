@@ -14,7 +14,7 @@
 | 形态 | 单包 bundle（函数式 `apply` + `inject = ['tools']`） | 工具共用一套登记/检查内核与适配器，没有可替换的提供方 |
 | 档位 | M | 多工具 + 配置 + 随包数据，单包足够 |
 | 包名 | `dsh-mathmodel` | 匹配 `(scope/)?dsh-[a-z0-9-]+`；npm 查询 404，未被占用 |
-| 版本 | `0.3.0` | 0.1.x 三轮修复、0.2.0 翻译与文献见第 13 节；0.3.0 新增桌面面板（`dsh.client` 浏览器半侧） |
+| 版本 | `0.4.0` | 0.1.x 三轮修复、0.2.0 翻译与文献、0.3.0 桌面面板见第 13 节；0.4.0 面板扩成文件总管（参考 agent 工作台布局） |
 | `engines.dsh` | `>=0.2.2-rc.5 <0.3.0-0` | 本机 dsh 为预发布版本；严格 semver 下只有含同版本组预发布元的范围才覆盖它。待 G6 冷装实证 |
 | 拆包 | 不拆 | 官方明令"不要预防性拆分"；翻译与文献复用适配器与检查框架，没有需要独立演进的角色 |
 
@@ -461,7 +461,24 @@ dsh --profile __PROFILE__
 
 ## 13. 版本变更记录
 
-### 0.3.0（当前）
+### 0.4.0（当前）
+
+**新增能力**：面板从「状态卡片」扩成 agent 工作台式的**项目文件总管**（布局参考用户提供的 agent IDE 截图）。
+
+| 变更 | 内容 |
+|---|---|
+| 左侧文件树 | 递归扫描项目目录（`paper`/`figures`/`reports`/`results`/`code`/`library`/`translated` + 根目录散件，深度 ≤4、条目 ≤800），按顶层目录分组（论文初稿 / 论文图表 / 分析与管理 / 结果与登记 / 求解代码 / 文献库 / 译文），组可折叠、带计数 |
+| 搜索 | 顶部「搜文件」防抖 300ms 走宿主 `workspaceFiles.search`（按名字与路径，含隐藏文件），覆盖扫描根之外的文件；结果按组呈现 |
+| 多标签预览 | 点文件开标签页（上限 8 个）：文本按宿主 maxLines 分页 + 「加载更多」；图片 Blob URL + 25%–400% 缩放；PDF `<embed>` 内嵌（宿主 Chromium 加载失败时可用下载兜底）；其余类型给出「下载 / 让 AI 处理」引导 |
+| 直接操作 | 每个标签工具条：「让 AI 处理」（按文件类型预填 prompt——图片核对数据来源与规范、PDF 判断作用、文本直接动手修改后 mma_check）、「下载」（readBytes → Blob → anchor download） |
+| 总览保留 | 头部「文件 / 总览」切换：原状态卡片视图完整保留；头部加四阶段 mini 推进条 |
+| 面板仍只读 | 一切修改仍经会话里的 agent；面板只读文件 + 发起会话 |
+
+**实现要点**：`read` 的 `limit` 缺省 = 宿主 maxLines，显式传更大的 limit 会 `bad-request`——分页步长按实际返回行数推进，不预设页大小；二进制按 512KB 窗口推进有界读取（图片 8MB / PDF 30MB 截断上限）；blob URL 在组件卸载时 revoke。
+
+**验证**：typecheck 0 错误（host + client）；60 用例全绿；bundle 仍只 require `react`（基座表内）。桌面真实加载待用户重启验证。
+
+### 0.3.0
 
 **新增能力**：桌面应用「数模论文」主面板。对 dsh 桌面宿主（0.2.2-rc.5 app.asar）与随包文档（`dsh/docs/subsystems/slots.md`、`client-modules` README、`cookbook/adding-a-settings-card.md`）的实际探测确认：桌面 UI 是 slot 组合系统，`main` 是 root 作用域的 keyed slot（key = 侧边栏入口 id），`sidebar.panellist` 是全局面板图标 list；第三方 bundle 只要声明 `dsh.client`（`platform: "web"`）并随包分发预构建的 `./client` 导出，`client-modules` 就会把它扫进浏览器 roster——无需 patch 行、无签名/白名单门槛。
 

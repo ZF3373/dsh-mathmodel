@@ -10,21 +10,19 @@
 
 ## 桌面面板
 
-本包声明了 `dsh.client`（浏览器半侧）：装进 profile 后，桌面应用的左侧栏会出现「数模论文」面板入口，点开是当前项目的一屏总览——
+本包声明了 `dsh.client`（浏览器半侧）：装进 profile 后，桌面应用的左侧栏会出现「数模论文」面板入口。面板是一个 agent 工作台式的项目总管——
 
-- 项目卡（竞赛/科研、引擎、语言、子问题数）与四阶段推进条（建模 → 编码 → 写作 → 校验，各阶段产物齐备即点亮）
-- 登记数值表（`results/registry.json` 的前 60 条）
-- 翻译工作区状态与术语表条数
-- 文献库总数与阅读状态分布
-- 三个一键动作：「在会话中初始化项目」「在会话中运行 mma_check」「继续翻译」——都会在宿主里新开会话并预填对应指令
+- **文件**（默认视图）：左侧是按类别分组的文件树（论文初稿 / 论文图表 / 分析与管理 / 结果与登记 / 求解代码 / 文献库 / 译文，各带数量），顶部「搜文件」按名字与路径全工作区搜索；点开的文件成为右侧标签页——文本分页预览、图片缩放预览、PDF 内嵌预览，工具条上有 **让 AI 处理** 与 **下载**
+- **总览**：项目卡（竞赛/科研、引擎、语言、子问题数）、四阶段推进条、登记数值表、翻译工作区、文献库状态
+- 三个一键动作：「在会话中初始化项目」「在会话中运行 mma_check」「继续翻译」
 
-面板只读工作区文件（经宿主的 workspace-files 服务），不修改任何内容；当前工作区没有 `.mma/project.json` 时显示初始化引导。浏览器半侧是预构建的 `lib/client.js`（lazy-CJS factory，React 由页面基座提供），随包分发，安装后重启 dsh 即生效。
+面板对文件只读（经宿主的 workspace-files 服务）；**修改全部交给 agent**——「让 AI 处理」就是用该文件路径预填 prompt 开新会话，agent 直接动手改。浏览器半侧是预构建的 `lib/client.js`（lazy-CJS factory，React 由页面基座提供），随包分发，安装后重启 dsh 即生效。
 
 ## 验证过的内容
 
 在 dsh `0.2.2-rc.5` 上实测：从 GitHub 按 commit 冷装，经 `allowBuilds` 授权后构建成功；工具在宿主工具表中注册并可调用；参数错误与未初始化错误在工具结果里保留了 `name` 与 `code`。0.1.x 的三轮实测记录见 [design.md](design.md) 第 11 节。
 
-0.2.0 新增翻译与文献两块能力；0.3.0 新增桌面面板。60 个用例覆盖翻译工作区、九项翻译检查（漏译、截断、数值保真、公式保真、代码保护、引用键、标签、术语、残留）、文献库三项检查、客户端 bundle 契约与全部参数手查，`pnpm test` 全绿。
+0.2.0 新增翻译与文献两块能力；0.3.0 新增桌面面板。60 个用例覆盖翻译工作区、九项翻译检查、文献库三项检查、客户端 bundle 契约与全部参数手查；0.4.0 把面板扩成文件总管（分组树/搜索/多标签预览/让 AI 处理），`pnpm test` 全绿。
 
 未实测：模型在对话里主动调用工具（验证用的测试 profile 没有模型密钥，改为直接调用工具）；面板在真实桌面应用中的加载（需要装进 desktop profile 重启验证）。
 
@@ -99,7 +97,7 @@
 ## 安装
 
 ```sh
-dsh plugin --profile __PROFILE__ add github:__OWNER__/dsh-mathmodel#v0.2.0
+dsh plugin --profile __PROFILE__ add github:__OWNER__/dsh-mathmodel#v0.4.0
 ```
 
 从 GitHub 安装拉的是源码。首次 `add` 会因为 pnpm 不允许运行构建脚本而失败，`dsh` 会指出修法：
@@ -119,7 +117,7 @@ allowBuilds:
 
 | 方式 | 命令 | 说明 |
 |---|---|---|
-| tarball | `pnpm pack`，再 `dsh plugin --profile __PROFILE__ add ./dsh-mathmodel-0.2.0.tgz` | 不需要授权构建，与 GitHub 安装的形态一致 |
+| tarball | `pnpm pack`，再 `dsh plugin --profile __PROFILE__ add ./dsh-mathmodel-0.4.0.tgz` | 不需要授权构建，与 GitHub 安装的形态一致 |
 | 本地目录 | `dsh plugin --profile __PROFILE__ add ./dsh-mathmodel` | 链接方式，本包会从自己目录解析依赖而不是宿主的，只适合开发调试 |
 | GitHub | 见上 | 需要授权构建，发布后的正式安装方式 |
 
