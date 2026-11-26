@@ -52,8 +52,9 @@ export function recordTool(now: () => string = () => new Date().toISOString()): 
       if (args.entries.length > MAX_ENTRIES_PER_CALL) violations.push(`一次最多登记 ${MAX_ENTRIES_PER_CALL} 项`)
       const inputs: RegistryEntryInput[] = []
       args.entries.forEach((raw, index) => {
-        violations.push(...validateEntryInput(raw, `entries[${index}]`))
-        if (violations.length > 0) return
+        const entryViolations = validateEntryInput(raw, `entries[${index}]`)
+        violations.push(...entryViolations)
+        if (entryViolations.length > 0) return
         const entry = raw as Record<string, unknown>
         inputs.push({
           key: entry.key as string,

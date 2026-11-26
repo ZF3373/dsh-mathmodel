@@ -1,16 +1,22 @@
 import type { Issue } from '../types.js'
-import { stripComments, type Check, type PaperContext } from './types.js'
+import { readableText, type Check, type PaperContext } from './types.js'
 
-/** 正文引用的键必须在文献表里定义。 */
+/**
+ * 正文引用的键必须在文献表或标签里定义。Typst 的 `@key` 既可能指向文献，
+ * 也可能指向图表的 `<label>`，所以两者都算数；LaTeX 的 \cite 只对文献。
+ */
 export const citationCheck: Check = {
   code: 'CITE_UNRESOLVED',
   severity: 'error',
   run: async (paper) => {
-    const defined = await paper.adapter.definedCitationKeys(paper.files, paper.main)
+    const defined = new Set([
+      ...(await paper.adapter.definedCitationKeys(paper.files, paper.main)),
+      ...paper.adapter.definedLabelKeys(paper.files),
+    ])
     const issues: Issue[] = []
     const reported = new Set<string>()
     for (const file of paper.files) {
-      for (const ref of paper.adapter.citations(stripComments(file.text, paper.adapter))) {
+      for (const ref of paper.adapter.citations(readableText(file, paper.adapter))) {
         for (const key of ref.keys) {
           if (defined.has(key) || reported.has(`${file.file}:${key}`)) continue
           reported.add(`${file.file}:${key}`)
@@ -19,8 +25,8 @@ export const citationCheck: Check = {
             severity: 'error',
             file: file.file,
             line: ref.line,
-            message: `引用的文献键没有定义：${key}`,
-            hint: '在参考文献文件里补上这条文献，或改成已有的键；不要引用没读过的文献',
+            message: `引用的键没有定义：${key}（既不在文献表里，也不是文档里的标签）`,
+            hint: '补上这条文献或标签，或把引用改成已有的键；不要引用没读过的文献',
           })
         }
       }
@@ -29,7 +35,7 @@ export const citationCheck: Check = {
   },
 }
 
-/** 文献表里定义了、正文一次都没引用的键。 */
+/** 文献表里定义了、正文一次都没引用的键。标签不算文献，不在这里判。 */
 export const unusedCitationCheck: Check = {
   code: 'CITE_UNUSED',
   severity: 'warn',
@@ -38,7 +44,7 @@ export const unusedCitationCheck: Check = {
     if (defined.size === 0) return []
     const used = new Set<string>()
     for (const file of paper.files) {
-      for (const ref of paper.adapter.citations(stripComments(file.text, paper.adapter))) {
+      for (const ref of paper.adapter.citations(readableText(file, paper.adapter))) {
         for (const key of ref.keys) used.add(key)
       }
     }

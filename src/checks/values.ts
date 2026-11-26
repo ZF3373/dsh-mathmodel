@@ -1,16 +1,34 @@
 import type { Issue, RegistryEntry } from '../types.js'
+import type { PaperFile } from '../paper/adapter.js'
 import { matchesNumber, scanNumbers } from '../numbers.js'
 import { eachCleanLine, type Check, type PaperContext } from './types.js'
 
-/** 原始数据与代码常出现在这些文件里，其中的数不要求登记。 */
-const RAW_DATA_FILE = /(appendix|code|data)/i
+/** 原始数据与附录里照抄的数不要求登记。判定看目录名与文件名的词边界，不看子串。 */
+const RAW_DIR = /^(?:appendix|data)$/i
+const RAW_FILE_STEM = /(?:^|[_\-. ])(?:appendix|data)(?:$|[_\-. ])/i
+
+/**
+ * 是不是「原始数据文件」：代码目录、结果目录下的文件，以及附录/数据目录或
+ * 名字里带 appendix / data 整词的章节文件。早先按路径子串判定，`metadata.typ`
+ * 这种名字也会被整篇跳过。
+ */
+function isRawDataFile(paper: PaperContext, file: PaperFile): boolean {
+  const segments = file.file.split('/')
+  const stem = (segments[segments.length - 1] ?? '').replace(/\.[^.]+$/, '')
+  const isUnder = (dir: string): boolean => {
+    const trimmed = dir.replace(/\/+$/, '')
+    return trimmed.length > 0 && (file.file === trimmed || file.file.startsWith(`${trimmed}/`))
+  }
+  if (isUnder(paper.project.dirs.code) || isUnder(paper.project.dirs.results)) return true
+  return segments.slice(0, -1).some((segment) => RAW_DIR.test(segment)) || RAW_FILE_STEM.test(stem)
+}
 
 type PaperNumber = ReturnType<typeof scanNumbers>[number] & { file: string }
 
 function collectNumbers(paper: PaperContext): PaperNumber[] {
   const out: PaperNumber[] = []
   for (const file of paper.files) {
-    if (RAW_DATA_FILE.test(file.file)) continue
+    if (isRawDataFile(paper, file)) continue
     eachCleanLine(file, paper.adapter, (line, lineNo) => {
       for (const number of scanNumbers(line, lineNo)) out.push({ ...number, file: file.file })
     })
@@ -36,8 +54,11 @@ export const valueCheck: Check = {
       .map((entry) => ({
         code: 'VALUE_MISSING',
         severity: 'error',
-        file: entry.source,
-        message: `登记值 ${entry.label}（${entry.key} = ${format(entry)}${entry.unit ? ' ' + entry.unit : ''}）没有出现在论文正文里`,
+        // 要修的是论文，不是产生该值的脚本；脚本出处写进说明里。
+        file: paper.main.file,
+        message:
+          `登记值 ${entry.label}（${entry.key} = ${format(entry)}${entry.unit ? ' ' + entry.unit : ''}）` +
+          `没有出现在论文正文里（来源：${entry.source}）`,
         hint: '在结果章节写出这个数值；确认不需要进论文就不用管',
       }))
   },

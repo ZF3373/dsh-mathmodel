@@ -38,6 +38,14 @@ export function stripComments(text: string, adapter: PaperAdapter): string {
     .join('\n')
 }
 
+/**
+ * 引用、标签、图这些「正文里写出来的引用」只看这份文本：
+ * 代码块先掩成空白，再去注释。照抄在代码块里的 `\cite{}` 或 `image()` 不算引用。
+ */
+export function readableText(file: PaperFile, adapter: PaperAdapter): string {
+  return stripComments(adapter.maskCode(file.text), adapter)
+}
+
 /** 掩掉代码块与注释后，逐行交给回调；行号与原文件一致。 */
 export function eachCleanLine(file: PaperFile, adapter: PaperAdapter, visit: (line: string, lineNo: number) => void): void {
   const masked = adapter.maskCode(file.text)

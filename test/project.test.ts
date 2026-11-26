@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { MathModelError } from '../src/errors.js'
+import { MathModelError, MMA_ERROR_CODES } from '../src/errors.js'
 import { buildSkeleton, initProject, readProject, validateInitInput } from '../src/project.js'
 import { upsertEntries, validateEntryInput } from '../src/registry.js'
 import { readRegistry } from '../src/registry.js'
@@ -107,5 +107,29 @@ test('登记表按 key 覆盖写入并保持有序；非法条目被拒绝', asy
     const registry = await readRegistry(project, config)
     assert.equal(registry.entries.find((entry) => entry.key === 'p2.cost')?.value, 11.25)
     assert.deepEqual(registry.entries.map((entry) => entry.key), [...registry.entries.map((entry) => entry.key)].sort())
+  })
+})
+
+test('重复初始化保留用户改过的 paperMain，不回退成默认文件名', async () => {
+  await withTempDir(async (dir) => {
+    await initProject(dir, input)
+    const file = join(dir, '.mma/project.json')
+    await writeFile(file, JSON.stringify({ ...JSON.parse(await readFile(file, 'utf8')), paperMain: 'paper/thesis.typ' }), 'utf8')
+    const second = await initProject(dir, { ...input, subProblems: 2 })
+    assert.equal(second.config.paperMain, 'paper/thesis.typ')
+  })
+})
+
+test('登记表里的坏条目在读取时报 INVALID_PROJECT，不让检查项崩掉', async () => {
+  await withTempDir(async (dir) => {
+    const project = await copySample(dir)
+    const config = await readProject(project)
+    await writeFile(join(project, 'results/registry.json'), JSON.stringify({ version: 1, entries: [null] }), 'utf8')
+    await assert.rejects(readRegistry(project, config), (error: unknown) => {
+      assert.ok(error instanceof MathModelError)
+      assert.equal(error.code, MMA_ERROR_CODES.INVALID_PROJECT)
+      assert.ok(error.message.includes('entries[0]'), error.message)
+      return true
+    })
   })
 })

@@ -44,6 +44,16 @@ test('负数带符号扫出来，排版减号与全角减号归一化成 ASCII',
   assert.equal(scanNumbers('变量 a-1 不是负数运算', 1).length, 1, 'a-1 里的 1 照常扫出，不做符号推断')
 })
 
+test('全角数字与全角标点归一化成半角后再扫描', () => {
+  assert.deepEqual(normalizeTypographic('１２３．４５％＋－，'), '123.45%+-,')
+  assert.deepEqual(scanNumbers('覆盖率为 ９５％，斜率为 １２３．４５', 3).map((item) => [item.text, item.value, item.percent, item.digits, item.line]), [
+    ['95', 95, true, 2, 3],
+    ['123.45', 123.45, false, 5, 3],
+  ])
+  // 归一化保持长度，行号与列号不受影响。
+  assert.equal(scanNumbers('　１２３　与 456', 8)[0].line, 8)
+})
+
 test('百分数与登记值比对时两种口径都试：登记成 95 或 0.95', () => {
   const [percent] = scanNumbers('覆盖率为 95%', 1)
   assert.equal(matchesNumber(percent, 95, 4), true)

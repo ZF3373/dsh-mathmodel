@@ -4,7 +4,7 @@ import type { Issue, ProjectConfig } from '../types.js'
 import type { PaperFile } from '../paper/adapter.js'
 import { listFiles } from '../fs.js'
 import { relFromRoot, resolveInside } from '../paths.js'
-import { stripComments, type Check, type PaperContext } from './types.js'
+import { readableText, type Check, type PaperContext } from './types.js'
 
 export const IMAGE_EXTENSIONS = ['.pdf', '.png', '.jpg', '.jpeg', '.svg', '.eps', '.gif']
 
@@ -45,7 +45,7 @@ export const figureCheck: Check = {
     const referenced = new Set<string>()
     const where = paper.adapter.engine === 'typst' ? '当前源文件所在目录' : '论文主文件所在目录'
     for (const file of paper.files) {
-      for (const ref of paper.adapter.imageRefs(stripComments(file.text, paper.adapter))) {
+      for (const ref of paper.adapter.imageRefs(readableText(file, paper.adapter))) {
         referenced.add(stem(ref.target))
         if (resolveImage(paper, file, ref.target) === null) {
           issues.push({

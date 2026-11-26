@@ -13,6 +13,8 @@
 
 第二轮（0.1.x 完善版）另外实测：临时 profile 里用 tarball 安装，探针在宿主 `ToolsService` 中逐个调用四个工具全部成功；`project.json` 里 `engine` 写成非法值时返回 `MathModelError` / `MMA_INVALID_PROJECT`；负值与百分数不再误报 `VALUE_MISSING`；`CITE_UNRESOLVED` / `CITE_UNUSED` / `ABSTRACT_NO_VALUE` 按预期报出；单节列表多的场景不误报 `LIST_HEAVY`。
 
+第三轮（0.1.2）修的是代码审查发现的漏扫与误定位：全角数字与全角标点此前扫不出数（摘要里的全角数字还会被误判成「摘要没有数值」），Markdown 图片路径带空格时整张图被漏掉，代码块里照抄的引用会被当成正文引用，登记表里的坏条目会让整个 `mma_check` 崩成 `TypeError`。新增 `INCLUDE_MISSING` 与 `LABEL_UNRESOLVED` 两项检查，适配器从五问扩到七问（标签、引入）。本轮同样在临时 profile 里用 tarball 装 0.1.2 跑过探针：四个工具正常注册，全角数字不再误报 `VALUE_MISSING`，缺失的 `#include` 与 `\ref` 各自报出，带空格的 Markdown 图片路径零问题，坏登记表返回 `MathModelError` / `MMA_INVALID_PROJECT`。详见 [design.md](design.md) 第 13 节。
+
 未实测：模型在对话里主动调用工具（验证用的测试 profile 没有模型密钥，改为在宿主里直接调用工具）。
 
 ## 四个工具
@@ -32,8 +34,10 @@
 | `PLACEHOLDER` | error | 正文有 TODO、待补充等占位表述 |
 | `INTERNAL_LEAK` | error | 正文出现内部文件名或工具名 |
 | `FIG_MISSING` | error | 引用的图不存在 |
+| `INCLUDE_MISSING` | error | `#include` / `\input` 指向的源文件不存在 |
 | `VALUE_MISSING` | error | 登记的数值没出现在论文里 |
-| `CITE_UNRESOLVED` | error | 引用的文献键没有定义 |
+| `CITE_UNRESOLVED` | error | 引用的键既不在文献表里也不是文档标签 |
+| `LABEL_UNRESOLVED` | error | LaTeX 的 `\ref` 找不到对应 `\label` |
 | `CAPTION_MISSING` | warn | 图没有 caption |
 | `FIG_UNREFERENCED` | warn | `figures/` 下的图没被引用 |
 | `CITE_UNUSED` | warn | 文献表里定义了、正文一次没引 |
@@ -42,16 +46,18 @@
 | `SECTION_EMPTY` | warn | 章节只有标题 |
 | `LIST_HEAVY` | warn | 单节列表项超过 `listLimit` |
 
+`INCLUDE_MISSING` 与 `LABEL_UNRESOLVED` 都针对「正文看不出来、只有编译器会报」的引用错误：前者是引入的章节文件被删了，后者是 LaTeX 标签被改掉或删掉后 `\ref` 印出「??」。`CITE_UNRESOLVED` 判定时把文献键与文档标签放在一起看——Typst 的 `@key` 两种都可能指；`CITE_UNUSED` 只统计文献表，标签不算文献。
+
 `SECTION_EMPTY` 与 `LIST_HEAVY` 都是**按节**判定的：`paper/sections/*.typ` 每个文件算一节，Markdown 单文件论文按二级标题切节，主文件只是引入骨架时不当作章节。所以一节里的列表多、别的节不多，不会被误报；Markdown 里空着的 `## 结论` 也能查出来。
 
-数值比对认负号（含排版的 `−` 与全角 `－`），百分数「95%」对登记成 `95` 或 `0.95` 都算一致。
+数值比对认负号（含排版的 `−`、全角 `－`）与全角数字标点（`１２３．４５`、`９５％` 先归一化成半角再扫），百分数「95%」对登记成 `95` 或 `0.95` 都算一致。
 
 支持 Typst、LaTeX（xelatex）与 Markdown 三种论文源文件。典型用法见 [examples/README.md](examples/README.md)。
 
 ## 安装
 
 ```sh
-dsh plugin --profile __PROFILE__ add github:__OWNER__/dsh-mathmodel#v0.1.1
+dsh plugin --profile __PROFILE__ add github:__OWNER__/dsh-mathmodel#v0.1.2
 ```
 
 从 GitHub 安装拉的是源码。首次 `add` 会因为 pnpm 不允许运行构建脚本而失败，`dsh` 会指出修法：
@@ -71,7 +77,7 @@ allowBuilds:
 
 | 方式 | 命令 | 说明 |
 |---|---|---|
-| tarball | `pnpm pack`，再 `dsh plugin --profile __PROFILE__ add ./dsh-mathmodel-0.1.1.tgz` | 不需要授权构建，与 GitHub 安装的形态一致 |
+| tarball | `pnpm pack`，再 `dsh plugin --profile __PROFILE__ add ./dsh-mathmodel-0.1.2.tgz` | 不需要授权构建，与 GitHub 安装的形态一致 |
 | 本地目录 | `dsh plugin --profile __PROFILE__ add ./dsh-mathmodel` | 链接方式，本包会从自己目录解析依赖而不是宿主的，只适合开发调试 |
 | GitHub | 见上 | 需要授权构建，发布后的正式安装方式 |
 
@@ -112,14 +118,14 @@ dsh --profile __PROFILE__
 
 ```sh
 pnpm install
-pnpm test          # 33 个用例，不需要启动 dsh
+pnpm test          # 43 个用例，不需要启动 dsh
 ```
 
 ## 扩展
 
 - 加一条检查：在 `src/checks/` 写一个 `{ code, severity, run }`，加进 `src/checks/index.ts` 的检查表，并在 `src/types.ts` 的 `IssueCode` 里登记 code。
 - 加一个规范主题：在 `guides/` 放一个 Markdown，登记进 `src/guides.ts` 的 `GUIDE_TOPICS`。
-- 加一种排版引擎：在 `src/paper/adapters.ts` 实现适配器，回答注释、代码块、图引用、文献引用、切节五个问题。
+- 加一种排版引擎：在 `src/paper/adapters.ts` 实现适配器，回答注释、代码块、图引用、文献引用、标签、引入、切节七个问题。
 
 ## 卸载
 

@@ -297,7 +297,9 @@ export async function initProject(root: string, input: InitInput, signal?: Abort
     language: input.language,
     engine,
     dirs: existing?.dirs ?? { ...DEFAULT_DIRS },
-    paperMain: `${paperDir}/${paperMainName(engine)}`,
+    // 已初始化的项目保留原来的主文件路径：用户可能改过名（论文模板自带 main.tex），
+    // 按默认名重算会让检查转去看一个不存在的文件。
+    paperMain: existing?.paperMain ?? `${paperDir}/${paperMainName(engine)}`,
   }
   const contest = input.contest?.trim() || existing?.contest
   const subProblems = input.subProblems ?? existing?.subProblems

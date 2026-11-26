@@ -1,4 +1,5 @@
 import type { Issue } from '../types.js'
+import { normalizeTypographic } from '../numbers.js'
 import { sectionSlices, type Check, type PaperContext } from './types.js'
 
 /** 摘要章节的标题识别：中文「摘要」/ 英文 Abstract。 */
@@ -20,7 +21,8 @@ export const abstractValueCheck: Check = {
     const hasNumber = abstract.body
       .split('\n')
       .map((line) => paper.adapter.stripComment(line))
-      .some((line) => ABSTRACT_NUMBER.test(line))
+      // 全角数字同样要算「摘要里有具体数值」。
+      .some((line) => ABSTRACT_NUMBER.test(normalizeTypographic(line)))
     if (hasNumber) return []
     const issues: Issue[] = [
       {

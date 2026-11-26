@@ -16,6 +16,19 @@ export type CiteRef = {
   line: number
 }
 
+/** 指向文档内标签的引用：LaTeX `\ref{fig:a,tab:b}`。 */
+export type LabelRef = {
+  keys: string[]
+  line: number
+}
+
+/** 引入的源文件：Typst `#include "x.typ"`、LaTeX `\input{x}`。 */
+export type IncludeRef = {
+  /** 原样写出的目标路径 */
+  target: string
+  line: number
+}
+
 /** 论文里的一节：标题行、标题行号、标题与下一个同级标题之间的正文。 */
 export type PaperSection = {
   /** 标题文字（去掉标记），无标题的文件为空串 */
@@ -28,8 +41,9 @@ export type PaperSection = {
 }
 
 /**
- * 排版引擎适配器。每种引擎只回答五个问题：注释在哪、代码块在哪、
- * 图在哪引用、文献怎么引、怎样切成节。检查项本身与引擎无关。
+ * 排版引擎适配器。每种引擎只回答七个问题：注释在哪、代码块在哪、
+ * 图在哪引用、文献怎么引、标签怎么定义与引用、源文件怎么引入、怎样切成节。
+ * 检查项本身与引擎无关。
  */
 export type PaperAdapter = {
   engine: 'typst' | 'latex' | 'markdown'
@@ -42,8 +56,17 @@ export type PaperAdapter = {
   imageRefs: (text: string) => ImageRef[]
   listItems: (text: string) => number
   citations: (text: string) => CiteRef[]
-  /** 已定义的文献键（label、bib 条目等） */
+  /** 已定义的文献键（bib 条目、内联条目、\bibitem） */
   definedCitationKeys: (files: PaperFile[], main: PaperFile) => Promise<Set<string>>
+  /**
+   * 指向标签的引用。Typst 的 `@key` 与文献引用同形，由 citations 给出，
+   * 判定时按「文献键 ∪ 标签」解析，所以 Typst 这里返回空数组。
+   */
+  labelRefs: (text: string) => LabelRef[]
+  /** 已定义的标签：Typst `<key>`、LaTeX `\label{key}`、Markdown `{#id}`。 */
+  definedLabelKeys: (files: PaperFile[]) => Set<string>
+  /** 引入的源文件；Markdown 没有引入机制，返回空数组。 */
+  includeRefs: (text: string) => IncludeRef[]
   /** 找图时依次查找的目录 */
   imageSearchDirs: (file: PaperFile, main: PaperFile) => string[]
   /**

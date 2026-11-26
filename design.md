@@ -14,7 +14,7 @@
 | 形态 | 单包 bundle（函数式 `apply` + `inject = ['tools']`） | 四个工具共用一份登记文件和一套检查内核，没有可替换的提供方 |
 | 档位 | M | 多工具 + 配置 + 随包数据，单包足够 |
 | 包名 | `dsh-mathmodel` | 匹配 `(scope/)?dsh-[a-z0-9-]+`；npm 查询 404，未被占用 |
-| 版本 | `0.1.1` | 首发 0.1.0；0.1.1 修数值符号与按节判定，新增两项检查与一个配置项 |
+| 版本 | `0.1.2` | 首发 0.1.0；0.1.1 修数值符号与按节判定；0.1.2 修漏扫与误定位，新增引入与标签两项检查 |
 | `engines.dsh` | `>=0.2.2-rc.5 <0.3.0-0` | 本机 dsh 为预发布版本；严格 semver 下只有含同版本组预发布元的范围才覆盖它。待 G6 冷装实证 |
 | 拆包 | 不拆 | 官方明令"不要预防性拆分"；没有需要独立演进的角色 |
 
@@ -55,7 +55,7 @@ core 层    project │ registry │ guides │ inspect │ checks/* │ paper/a
 2. **工具层薄**。每个工具只做三件事：手查 schema 表达不了的约束并以 `ToolArgsError` 拒绝、调 core、按 `output.schema` 返回规范值。`src/tools/` 之外的代码不导入 `dsh-tools`。
 3. **检查表驱动**。每项检查是一条 `{ code, severity, run }`，新增检查只加一条记录。
 4. **阶段由产物推导，不存状态**。`stage` 不写进 `project.json`，按各阶段必需产物是否齐备推导。
-5. **引擎无关**。检查逻辑只认适配器回答的五个问题（注释、代码块、图引用、文献引用、切节），Typst / LaTeX / Markdown 各实现一份。
+5. **引擎无关**。检查逻辑只认适配器回答的七个问题（注释、代码块、图引用、文献引用、标签、引入、切节），Typst / LaTeX / Markdown 各实现一份。
 6. **按节判定，不按文件累加**。列表过多、空章节都以「一节」为单位：独立章节文件整体算一节，单文件论文按最高级标题切节。按整份文件累加会把「每节三项、四节共十二项」误报成列表过多，也会让 Markdown 单文件论文完全漏检。
 
 ## 4. 模块与职责
@@ -71,7 +71,9 @@ core 层    project │ registry │ guides │ inspect │ checks/* │ paper/a
 | 规范 | `src/guides.ts` | 按主题返回 `guides/*.md` |
 | 数值 | `src/numbers.ts` | 从正文扫数；按有效数字比对 |
 | 适配器 | `src/paper/adapter.ts`、`src/paper/adapters.ts` | 适配器接口与三种引擎的实现 |
-| 检查 | `src/checks/*.ts` | 文本、图表、数值、引用、摘要、阶段六组检查与检查表 |
+| 检查 | `src/checks/*.ts` | 文本、图表、引入、数值、引用、标签、摘要、阶段八组检查与检查表 |
+| 引入 | `src/checks/includes.ts` | `INCLUDE_MISSING`：`#include` / `\input` 目标是否存在 |
+| 标签 | `src/checks/labels.ts` | `LABEL_UNRESOLVED`：`\ref` 系列能否找到 `\label` |
 | 总装 | `src/inspect.ts` | 读论文、跑检查、推导阶段、汇总 |
 | 工具 | `src/tools/*.ts` | 四个工具定义与共享 schema |
 
@@ -148,8 +150,10 @@ type Issue = {
 | `PLACEHOLDER` | error | 正文出现 TODO、TBD、待补充、待续写、示例数据、XXX 等 |
 | `INTERNAL_LEAK` | error | 正文出现 `.mma/`、`registry.json`、内部报告文件名、工具名 |
 | `FIG_MISSING` | error | `image(...)` / `\includegraphics{...}` / `![](...)` 指向的文件不存在 |
+| `INCLUDE_MISSING` | error | `#include` / `\input` 指向的源文件不存在 |
 | `VALUE_MISSING` | error | 登记表里的数值在正文中找不到 |
-| `CITE_UNRESOLVED` | error | `\cite{}` / `@key` 找不到对应文献键或 label |
+| `CITE_UNRESOLVED` | error | `\cite{}` / `@key` 找不到对应文献键，也不是文档里的标签 |
+| `LABEL_UNRESOLVED` | error | LaTeX 的 `\ref` 系列找不到 `\label` |
 | `CAPTION_MISSING` | warn | 图不在带 caption 的 figure 环境里 |
 | `FIG_UNREFERENCED` | warn | `figures/` 下的图未被正文引用 |
 | `CITE_UNUSED` | warn | 文献表里定义了、正文一次没引用的键 |
@@ -158,7 +162,9 @@ type Issue = {
 | `SECTION_EMPTY` | warn | 章节只有标题，没有正文 |
 | `LIST_HEAVY` | warn | 单节列表项超过 `listLimit` |
 
-**数值比对规则**：论文里的数与登记值四舍五入到 d 位有效数字后相同即视为一致。d 取配置值与登记值自身精度中较小者；整数按写出的全部位数计（100 记 3 位），小数忽略前导零（0.05 记 1 位）。符号参与比对：`-0.87` 与 `0.87` 不同，排版用的 `−`（U+2212）与全角 `－`（U+FF0D）先归一化成 ASCII。百分数按两种口径都比一次：正文写「95%」时，登记成 `95` 或 `0.95` 都算一致。附录、代码文件中的数不参与追踪。
+**数值比对规则**：论文里的数与登记值四舍五入到 d 位有效数字后相同即视为一致。d 取配置值与登记值自身精度中较小者；整数按写出的全部位数计（100 记 3 位），小数忽略前导零（0.05 记 1 位）。符号参与比对：`-0.87` 与 `0.87` 不同，排版用的 `−`（U+2212）与全角 `－`（U+FF0D）先归一化成 ASCII，全角数字与全角标点（`１２３．４５`、`９５％`）同样先归一化成半角再扫。百分数按两种口径都比一次：正文写「95%」时，登记成 `95` 或 `0.95` 都算一致。附录、数据与代码文件中的数不参与追踪，判定看目录名与文件名的整词（appendix / data），不按路径子串，免得 `metadata.typ` 这类文件整篇漏检。
+
+**引用与标签**：正文里写出的引用只看「掩掉代码块、去掉注释」后的文本——代码块里照抄的 `\cite{}` 与 `image()` 不算正文引用。Typst 的 `@key` 既可能指向文献也可能指向 `<label>`，判定时按「文献键 ∪ 标签」解析，报告时提示两种可能；`CITE_UNUSED` 只统计文献表，标签不算文献，未被引用的标签不报。LaTeX 的 `\ref` 系列有独立语法，找不到 `\label` 报 `LABEL_UNRESOLVED`。引入的源文件（`#include` / `\input`）不存在报 `INCLUDE_MISSING`，这两项都是正文看不出来、只有编译器会报的错误。
 
 **阶段推导**：`modeling`（建模报告非空）→ `coding`（代码 ≥1、登记 ≥1、图 ≥1）→ `writing`（主文件存在且至少一节有正文）→ `verify`（正文检查 error 为 0）。当前阶段取第一个未通过的阶段。
 
@@ -225,13 +231,15 @@ dsh-mathmodel/
 │   │   ├── adapter.ts        # 适配器接口、括号匹配与通用切节
 │   │   └── adapters.ts       # typst / latex / markdown
 │   ├── checks/
-│   │   ├── types.ts          # PaperContext、Check、切节与逐行扫描
+│   │   ├── types.ts          # PaperContext、Check、切节、逐行扫描与可读文本
 │   │   ├── index.ts          # 检查表
 │   │   ├── stage.ts
 │   │   ├── text.ts
 │   │   ├── figures.ts
+│   │   ├── includes.ts       # INCLUDE_MISSING
 │   │   ├── values.ts
 │   │   ├── citations.ts      # CITE_UNRESOLVED 与 CITE_UNUSED
+│   │   ├── labels.ts         # LABEL_UNRESOLVED
 │   │   └── abstract.ts       # ABSTRACT_NO_VALUE
 │   └── tools/
 │       ├── shared.ts
@@ -241,7 +249,7 @@ dsh-mathmodel/
 │       └── check.ts
 ├── guides/                   # 规范知识，随包分发，全部原创
 ├── examples/                 # 对话示例与最小样例项目
-├── test/                     # 33 个用例，不需要启动 dsh
+├── test/                     # 43 个用例，不需要启动 dsh
 └── README.md
 ```
 
@@ -301,6 +309,7 @@ dsh --profile __PROFILE__
 | G4 真跑 | 通过（模型调用未做） | 干净 profile 里 `--dump-config` 可见本层；探针在宿主 `ToolsService` 中查到四个 `mma_*` 并逐个调用成功；错误结果保留 `name` / `code`；卸载后包从 bundles 与 `node_modules` 移除 |
 | G6 冷装 | 通过 | 从 GitHub 按 commit 安装：首次被 `ERR_PNPM_GIT_DEP_PREPARE_NOT_ALLOWED` 拒绝，写入确切包键后 `prepare` 构建成功；`engines.dsh` 范围通过兼容性检查 |
 | G4 二轮（0.1.x 完善） | 通过 | 临时 profile 用 tarball 安装后复跑探针：四个工具注册并调用成功，`--dump-config` 可见本层；行为探针实测负值与百分数不再误报 `VALUE_MISSING`、`CITE_UNUSED` 与 `ABSTRACT_NO_VALUE` 按预期报出、单节列表多不误报 `LIST_HEAVY`、`project.json` 的 `engine` 非法返回 `MathModelError` / `MMA_INVALID_PROJECT`。验证用的 profile 与 tarball 已删除 |
+| G4 三轮（0.1.2） | 通过 | 临时 profile 用 tarball 安装 0.1.2，探针在宿主 `ToolsService` 里确认四个 `mma_*` 注册（33 个工具）；行为探针实测：Typst 项目里全角数字 `０．１４７９` 不再报 `VALUE_MISSING`、摘要里的全角数字不再报 `ABSTRACT_NO_VALUE`、被删掉的章节文件报 `INCLUDE_MISSING`；LaTeX 项目里找不到的 `\ref` 报 `LABEL_UNRESOLVED`、已定义的 `\label` 不报；Markdown 项目里带空格的图片路径 `figures/a b.png` 零问题；登记表里放 `null` 条目时返回 `MathModelError` / `MMA_INVALID_PROJECT` 而不是 `TypeError`。验证用的 profile、探针与 tarball 已删除 |
 
 未做：模型在对话里主动调用工具。测试 profile 没有模型密钥，改为用探针在宿主里直接调用工具，走的是与 agent 循环相同的 `ToolsService.execute`。
 
@@ -309,7 +318,7 @@ dsh --profile __PROFILE__
 1. **`allowBuilds` 的键不是包名**。pnpm 打印的是 `dsh-mathmodel@https://codeload.github.com/<owner>/dsh-mathmodel/tar.gz/<sha>`，必须原样复制；只写包名 pnpm 会提示设置无法识别。换 commit 后键随之变化。
 2. **本地目录安装是链接方式**。本包从自己的目录解析 peer，而不是宿主的实例；pnpm 会就此告警。要验证真实安装形态，用 tarball 或 GitHub。
 3. **`engines.dsh` 与 DSH peer 范围由兼容性检查按运行中的 dsh 版本核对**，不满足时 `add` 直接被拒（实测：npm `latest` 的旧版 `dsh-web-app` 被拒，本包通过）。
-4. **探针只能在 `apply` 里同步抓住 `ctx.tools`**，且定义要当场取快照。异步回调里再问 `ctx.tools.executable(name)` 会拿到 `undefined`，因为那时应用已进入退出流程；直接调工具定义上的 `execute` 才稳定。
+4. **探针要在 `apply` 里同步抓住 `ctx.tools`**。`--patch` 的 overlay 层先于 profile 层应用，此刻工具还没注册（`definitions()` 为空），所以要短暂轮询到 `mma_*` 出现再开跑；工具定义要当场取快照，异步回调里再问 `ctx.tools.executable(name)` 会拿到 `undefined`，因为那时应用已进入退出流程；直接调工具定义上的 `execute` 才稳定。
 
 ## 12. 待定项
 
@@ -317,3 +326,31 @@ dsh --profile __PROFILE__
 |---|---|
 | 模型主动调用工具的回执 | 未做；需要带模型密钥的 profile |
 | dsh 是否允许 bundle 携带 skill | 未核实；方案不依赖它 |
+
+## 13. 版本变更记录
+
+### 0.1.2（当前）
+
+**修的缺陷**
+
+| 位置 | 缺陷 | 修法 |
+|---|---|---|
+| `numbers.ts` | 注释里承诺归一化全角数字，实现只处理了减号，`１２３．４５` 这类数扫不出来 | 全角数字、全角小数点/逗号/加号/百分号统一归一化成半角；长度不变，行号不受影响 |
+| `checks/abstract.ts` | 摘要是否含数值按原样判断，全角数字被误判成「摘要没有数值」 | 判定前先走 `normalizeTypographic` |
+| `paper/adapters.ts` | Markdown 图片路径的正则要求目标不含空白，路径带空格时整张图被漏掉（既不报 `FIG_MISSING`，又误报 `FIG_UNREFERENCED`） | 支持 `<带 空格>` 与不带尖括号两种写法，尾部的 `"标题"` 仍被识别 |
+| `checks/types.ts` | 图、文献等「正文里写出来的引用」只看去注释后的文本，代码块里照抄的 `\cite{}` / `image()` 被当成正文引用 | 新增 `readableText`（先掩代码块、再去注释），图、文献、标签三处引用统一走它 |
+| `registry.ts` | 登记表条目不校验，`null` 条目会让 `VALUE_MISSING` 抛 `TypeError`，整个 `mma_check` 崩掉 | 读取时逐条校验，坏条目返回 `MathModelError` / `MMA_INVALID_PROJECT` 并指出 `entries[i]`；写入前先建 `results/` |
+| `checks/values.ts` | 原始数据文件按路径子串判定，`metadata.typ` 这类文件整篇漏检 | 改按目录名与文件名的整词（appendix / data）与代码、结果目录判定 |
+| `checks/values.ts` | `VALUE_MISSING` 的 `file` 指向产生该值的脚本，引导模型去改代码 | `file` 指向论文主文件，脚本出处写进 `message` |
+| `project.ts` | 重复 `mma_init` 会把用户改过的 `paperMain` 回退成默认文件名，检查转去看不存在的文件 | 已有项目保留原 `paperMain` |
+| `tools/record.ts` | 局部违规判断写成全局判断，前一条违规会让后续条目跳过解析 | 改用本条的局部结果判断 |
+
+**新增检查**
+
+| code | 级别 | 判定 |
+|---|---|---|
+| `INCLUDE_MISSING` | error | `#include` / `\input` 指向的源文件不存在（相对当前文件或主文件所在目录），编译必失败 |
+| `LABEL_UNRESOLVED` | error | LaTeX 的 `\ref` / `\eqref` / `\autoref` / `\cref` / `\pageref` 找不到 `\label` |
+
+**适配器从五问扩到七问**：注释、代码块、图、文献、标签、引入、切节。Typst 的文献键与标签分开收集——`@key` 判定按「文献键 ∪ 标签」，`CITE_UNUSED` 只统计文献表，未被引用的标签不再被当成文献报出来。
+

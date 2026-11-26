@@ -4,7 +4,9 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { PaperAdapter, PaperFile } from '../src/paper/adapter.js'
 import { latexAdapter, markdownAdapter, typstAdapter } from '../src/paper/adapters.js'
-import { unusedCitationCheck } from '../src/checks/citations.js'
+import { unusedCitationCheck, citationCheck } from '../src/checks/citations.js'
+import { labelRefCheck } from '../src/checks/labels.js'
+import { includeCheck } from '../src/checks/includes.js'
 import { abstractValueCheck } from '../src/checks/abstract.js'
 import { figureCheck } from '../src/checks/figures.js'
 import { listHeavyCheck, placeholderCheck, sectionEmptyCheck } from '../src/checks/text.js'
@@ -52,8 +54,10 @@ test('Typst：caption、label 引用与注释的处理', async () => {
   const clean = text.split('\n').map((line) => typstAdapter.stripComment(line)).join('\n')
   const cites = typstAdapter.citations(clean)
   assert.deepEqual(cites.map((cite) => cite.keys), [['fig-a'], ['coder1994']])
-  const defined = await typstAdapter.definedCitationKeys([file(text)], file(text))
-  assert.deepEqual([...defined].sort(), ['fig-a'])
+  // 标签与文献键分开：`<fig-a>` 是标签，不进文献键集合。
+  const bibKeys = await typstAdapter.definedCitationKeys([file(text)], file(text))
+  assert.deepEqual([...bibKeys], [])
+  assert.deepEqual([...typstAdapter.definedLabelKeys([file(text)])].sort(), ['fig-a'])
 })
 
 test('LaTeX：figure 环境里的 caption、注释、cite 与 bibitem', async () => {
@@ -177,12 +181,123 @@ test('负值、排版减号与百分数都能与登记值对上', async () => {
   assert.deepEqual(await valueCheck.run(typographic), [])
 })
 
-test('引用检查：没有定义的键报 error，定义但没引用的报 warn', async () => {
-  const text = ['= 结果', '见 @known。另见 @unknown。', '<known>', '<orphan>'].join('\n')
+test('引用检查：文献键与标签分开判定，文献键没定义报 error、列了不引报 warn', async () => {
+  await withTempDir(async (dir) => {
+    const paperDir = join(dir, 'paper')
+    await mkdir(paperDir, { recursive: true })
+    await writeFile(
+      join(paperDir, 'refs.bib'),
+      ['@article{known, title={A}.},', '@article{orphan, title={B}.},'].join('\n'),
+    )
+    const main = file(['= 结果', '#bibliography("refs.bib")', '见 @known。另见 @unknown。', '<fig-a>'].join('\n'), 'paper/main.typ', join(paperDir, 'main.typ'))
+    const paper = context(typstAdapter, [main], { root: dir })
+
+    assert.deepEqual((await citationCheck.run(paper)).map((issue) => [issue.code, issue.line]), [['CITE_UNRESOLVED', 3]])
+    const unused = await unusedCitationCheck.run(paper)
+    assert.deepEqual(unused.map((issue) => [issue.code, issue.message.includes('orphan')]), [['CITE_UNUSED', true]])
+    // 标签不是文献：未被引用的 <fig-a> 不报 CITE_UNUSED。
+    assert.ok(!unused.some((issue) => issue.message.includes('fig-a')))
+
+    // `@fig-a` 是标签引用，只要标签存在就不算未定义。
+    const labelled = context(
+      typstAdapter,
+      [file(['= 结果', '#bibliography("refs.bib")', '见 @fig-a 与 @unknown。', '<fig-a>'].join('\n'), 'paper/main.typ', join(paperDir, 'main.typ'))],
+      { root: dir },
+    )
+    assert.deepEqual((await citationCheck.run(labelled)).map((issue) => [issue.code, issue.line]), [['CITE_UNRESOLVED', 3]])
+  })
+})
+
+test('标签引用检查：LaTeX 的 \\ref 找不到 \\label 时报 error', async () => {
+  const text = ['\\section{方法}', '结果见表~\\ref{tab:cost} 与图~\\ref{fig:none}。', '\\begin{table}\\caption{成本}\\label{tab:cost}\\end{table}'].join('\n')
+  const paper = context(latexAdapter, [file(text, 'paper/main.tex')])
+  assert.deepEqual((await labelRefCheck.run(paper)).map((issue) => [issue.code, issue.line, issue.message]), [
+    ['LABEL_UNRESOLVED', 2, '引用的标签没有定义：fig:none'],
+  ])
+  // 注释里与代码块里的 \ref 不算。
+  const quiet = context(latexAdapter, [file(['\\section{方法}', '% 见~\\ref{nope}', '\\begin{verbatim}\\ref{also}\\end{verbatim}', '结果见表~\\ref{tab:cost}。', '\\begin{table}\\label{tab:cost}\\end{table}'].join('\n'), 'paper/main.tex')])
+  assert.deepEqual(await labelRefCheck.run(quiet), [])
+})
+
+test('引入检查：#include 与 \\input 指向不存在的文件时报 error', async () => {
+  await withTempDir(async (dir) => {
+    const paperDir = join(dir, 'paper')
+    await mkdir(join(paperDir, 'sections'), { recursive: true })
+    await writeFile(join(paperDir, 'sections/01_abstract.typ'), '= 摘要\n\n正文。\n')
+    const typstMain = join(paperDir, 'main.typ')
+    await writeFile(typstMain, '#include "sections/01_abstract.typ"\n#include "sections/nope.typ"\n')
+    const typst = context(
+      typstAdapter,
+      [file('#include "sections/01_abstract.typ"\n#include "sections/nope.typ"\n', 'paper/main.typ', typstMain)],
+      { root: dir },
+    )
+    assert.deepEqual((await includeCheck.run(typst)).map((issue) => [issue.code, issue.line]), [['INCLUDE_MISSING', 2]])
+
+    // LaTeX 的 \input 相对主文件所在目录，扩展名可以省略。
+    await writeFile(join(paperDir, 'sections/02_intro.tex'), '\\section{引言}\n正文\n')
+    const latexMain = join(paperDir, 'main.tex')
+    await writeFile(latexMain, '\\input{sections/02_intro}\n\\input{sections/nope}\n')
+    const latex = context(
+      latexAdapter,
+      [file('\\input{sections/02_intro}\n\\input{sections/nope}\n', 'paper/main.tex', latexMain)],
+      { root: dir },
+    )
+    assert.deepEqual((await includeCheck.run(latex)).map((issue) => [issue.code, issue.line]), [['INCLUDE_MISSING', 2]])
+  })
+})
+
+test('代码块里的图引用、文献引用与标签引用都不算正文引用', async () => {
+  const text = ['```', '#image("no.png")', '见 @ghost。', '```', '正文见 @fig-a。', '<fig-a>'].join('\n')
   const paper = context(typstAdapter, [file(text)])
-  const unused = await unusedCitationCheck.run(paper)
-  assert.deepEqual(unused.map((issue) => [issue.code, issue.severity, issue.message.includes('orphan')]), [
-    ['CITE_UNUSED', 'warn', true],
+  assert.deepEqual(await figureCheck.run(paper), [])
+  assert.deepEqual(await citationCheck.run(paper), [])
+
+  const latex = [
+    '\\begin{verbatim}',
+    '\\includegraphics{no.png}',
+    '见~\\ref{nope}。',
+    '\\end{verbatim}',
+    '正文见表~\\ref{tab:a}。',
+    '\\begin{table}\\label{tab:a}\\end{table}',
+  ].join('\n')
+  const latexPaper = context(latexAdapter, [file(latex, 'paper/main.tex')])
+  assert.deepEqual(await figureCheck.run(latexPaper), [])
+  assert.deepEqual(await labelRefCheck.run(latexPaper), [])
+})
+
+test('Markdown 图片路径里的空格与尖括号都能解析，不会被空白截断', () => {
+  assert.deepEqual(markdownAdapter.imageRefs('![](figures/a b.png)').map((ref) => ref.target), ['figures/a b.png'])
+  assert.deepEqual(markdownAdapter.imageRefs('![](<figures/a b.png>)').map((ref) => ref.target), ['figures/a b.png'])
+  assert.deepEqual(markdownAdapter.imageRefs('![](a.png "标题")').map((ref) => ref.target), ['a.png'])
+  assert.deepEqual(markdownAdapter.imageRefs('![]( )'), [])
+})
+
+test('数值检查：附录与数据文件里的数不追踪，名字里含 data 整词的才算', async () => {
+  const entry = (key: string, value: number): RegistryEntry => ({ key, label: key, value, source: 'code/problem1.py', recordedAt: '' })
+  const paper = context(
+    typstAdapter,
+    [
+      file('主文件里的 3.14159。', 'paper/main.typ'),
+      file('数据部分 1.23456。', 'paper/sections/10_appendix.typ'),
+      file('另一处 6.78901。', 'paper/sections/05_metadata.typ'),
+    ],
+    { registry: { version: 1, entries: [entry('p1.pi', 3.14159)] } },
+  )
+  // 附录里的数不追踪；metadata 里不是 data 整词，照常追踪。
+  assert.deepEqual(
+    (await untrackedNumberCheck.run(paper)).map((issue) => [issue.file, issue.line, issue.message]),
+    [['paper/sections/05_metadata.typ', 1, '正文里的 6.78901 没有对应的登记记录']],
+  )
+})
+
+test('VALUE_MISSING 定位到论文主文件，脚本出处写进说明', async () => {
+  const entry = (key: string, value: number): RegistryEntry => ({ key, label: key, value, source: 'code/problem2.py', recordedAt: '' })
+  const paper = context(typstAdapter, [file('正文里没有写这个数。', 'paper/main.typ')], {
+    registry: { version: 1, entries: [entry('p2.cost', 999)] },
+  })
+  const issues = await valueCheck.run(paper)
+  assert.deepEqual(issues.map((issue) => [issue.file, issue.message.includes('来源：code/problem2.py')]), [
+    ['paper/main.typ', true],
   ])
 })
 
@@ -193,6 +308,10 @@ test('摘要没有数值时给出 warn，只有竞赛论文才查', async () => 
 
   const withNumber = context(typstAdapter, [file(body.replace('良好的效果', 'RMSE 为 0.1479 的效果'))])
   assert.deepEqual(await abstractValueCheck.run(withNumber), [])
+
+  // 全角数字与全角小数点同样算「摘要里有具体数值」。
+  const fullWidth = context(typstAdapter, [file(body.replace('良好的效果', 'RMSE 为 ０．１４７９ 的效果'))])
+  assert.deepEqual(await abstractValueCheck.run(fullWidth), [])
 
   const research = context(typstAdapter, [file(body)], { project: { ...PROJECT, kind: 'paper' } })
   assert.deepEqual(await abstractValueCheck.run(research), [])

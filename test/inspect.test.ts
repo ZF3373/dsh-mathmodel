@@ -60,6 +60,18 @@ test('阶段由产物推导：缺什么报什么，当前阶段取第一个未�
   })
 })
 
+test('删掉被引入的章节文件后报 INCLUDE_MISSING，阶段停在 verify 未过', async () => {
+  await withTempDir(async (dir) => {
+    const project = await copySample(dir)
+    const config = await readProject(project)
+    await rm(join(project, 'paper/sections/07_validation.typ'), { force: true })
+    const result = await inspectProject(project, config, OPTIONS)
+    assert.deepEqual(result.issues.map((issue) => issue.code), ['INCLUDE_MISSING', 'SECTION_EMPTY', 'STAGE_INCOMPLETE'])
+    assert.deepEqual(result.stage, { current: 'verify', passed: false, missing: ['论文检查还有 1 个 error'] })
+    assert.deepEqual(result.summary, { errors: 2, warnings: 1, truncated: false })
+  })
+})
+
 test('scope=paper 且主文件不存在时抛 PAPER_MAIN_MISSING；其余 scope 下由阶段推导报告', async () => {
   await withTempDir(async (dir) => {
     const project = await copySample(dir)

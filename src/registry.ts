@@ -1,8 +1,8 @@
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { writeFile } from 'node:fs/promises'
 import type { ProjectConfig, Registry, RegistryEntry, RegistryEntryInput } from './types.js'
 import { MMA_ERROR_CODES, MathModelError, toIoError } from './errors.js'
-import { readTextFile } from './fs.js'
+import { ensureDir, readTextFile } from './fs.js'
 import { resolveInside } from './paths.js'
 
 export const REGISTRY_FILE = 'registry.json'
@@ -59,6 +59,18 @@ function parseRegistry(raw: string, path: string): Registry {
   if (typeof data !== 'object' || data === null || !Array.isArray((data as Registry).entries)) {
     throw new MathModelError(MMA_ERROR_CODES.INVALID_PROJECT, `登记表缺少 entries 数组：${path}`)
   }
+  // 登记表常被手工编辑；坏条目要在读取时变成带 code 的领域错误，
+  // 否则缺 key 或缺 value 的条目会让检查项抛 TypeError。
+  const entries = (data as Registry).entries
+  entries.forEach((entry, index) => {
+    const violations = validateEntryInput(entry, `entries[${index}]`)
+    if (violations.length > 0) {
+      throw new MathModelError(
+        MMA_ERROR_CODES.INVALID_PROJECT,
+        `登记表条目不合法（${path}）：${violations.join('；')}`,
+      )
+    }
+  })
   return data as Registry
 }
 
@@ -106,6 +118,8 @@ export async function upsertEntries(
   }
   const path = registryPath(root, project)
   try {
+    // results/ 可能被手工删掉；缺目录时 writeFile 会以 ENOENT 失败，先补上。
+    await ensureDir(dirname(path))
     await writeFile(path, `${JSON.stringify(next, null, 2)}\n`, { encoding: 'utf8', signal })
   } catch (error) {
     throw toIoError(error, '写入登记表', path)

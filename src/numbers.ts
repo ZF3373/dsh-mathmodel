@@ -14,14 +14,17 @@ export type ScannedNumber = {
 }
 
 /**
- * 排版里的减号有三种写法：ASCII `-`、数学减号 U+2212、全角减号 U+FF0D。
- * 后两者不是 ASCII 减号，不归一化就会被当成「前面还有一段文字」，符号丢失。
+ * 中文排版里常见非 ASCII 写法：数学减号 U+2212、全角减号 U+FF0D、全角数字
+ * U+FF10–U+FF19、全角小数点/逗号/加号/百分号。不归一化就会漏扫（「１２３」扫不出数）
+ * 或丢符号（「−0.87」扫成 0.87）。
  */
-const MINUS_SIGNS = /[\u2212\uff0d]/g
+const TYPOGRAPHIC = /[\u2212\uff05\uff0b-\uff0e\uff10-\uff19]/g
 
-/** 把排版用的减号与全角数字归一化成 ASCII，长度不变之外的差异不影响行号。 */
+/** 全角 ASCII（U+FF01–U+FF5E）与半角相差 0xFEE0；U+2212 单独映射成 `-`。长度不变。 */
 export function normalizeTypographic(text: string): string {
-  return text.replace(MINUS_SIGNS, '-')
+  return text.replace(TYPOGRAPHIC, (char) =>
+    char === '\u2212' ? '-' : String.fromCharCode(char.charCodeAt(0) - 0xfee0),
+  )
 }
 
 const NUMBER_SOURCE = String.raw`(?<![\w.])([+-]?\d+(?:,\d{3})*(?:\.\d+)?(?:[eE][+-]?\d+)?)(\s*%)?`

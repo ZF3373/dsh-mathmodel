@@ -1,6 +1,6 @@
 import { dirname, resolve } from 'node:path'
 import { readTextFile } from '../fs.js'
-import type { CiteRef, ImageRef, PaperAdapter, PaperFile, PaperSection } from './adapter.js'
+import type { CiteRef, ImageRef, IncludeRef, LabelRef, PaperAdapter, PaperFile, PaperSection } from './adapter.js'
 import { blankOut, lineOf, maskWith, matchParen, splitByHeadings } from './adapter.js'
 
 /** 从 .bib 文本里取条目键。 */
@@ -17,6 +17,37 @@ async function readOrEmpty(path: string): Promise<string> {
   return (await readTextFile(path, '读取参考文献文件')) ?? ''
 }
 
+/** 掩掉围栏代码块与行内代码；长度与行号不变。Typst 与 Markdown 写法相同。 */
+const maskFencedCode = (text: string): string => maskWith(maskWith(text, /```[\s\S]*?```/g), /`[^`\n]*`/g)
+
+/** 掩掉 LaTeX 的 verbatim 类环境；长度与行号不变。 */
+const maskLatexVerbatim = (text: string): string =>
+  maskWith(text, /\\begin\{(verbatim|lstlisting|minted)\*?\}[\s\S]*?\\end\{\1\*?\}/g)
+
+/** 逐行去注释；长度与行号不变。收集标签与文献键前后都要过这一步。 */
+function stripPerLine(text: string, strip: (line: string) => string): string {
+  return text.split('\n').map(strip).join('\n')
+}
+
+/** Typst 注释是 `//`；URL 里的 `://` 不是注释。 */
+const stripTypstComment = (line: string): string => {
+  const match = /(^|[^:])\/\/.*$/.exec(line)
+  if (!match) return line
+  return blankOut(line, match.index + match[1].length)
+}
+
+/** LaTeX 注释是 `%`；`\%` 是转义的百分号。 */
+const stripLatexComment = (line: string): string => {
+  const match = /(^|[^\\])%.*$/.exec(line)
+  if (!match) return line
+  return blankOut(line, match.index + match[1].length)
+}
+
+/** 一份源文件里「可当正文看」的文本：代码块掩掉、注释去掉。 */
+function readable(text: string, maskCode: (text: string) => string, strip: (line: string) => string): string {
+  return stripPerLine(maskCode(text), strip)
+}
+
 /** Typst 标题：`= 标题`，等号个数即层级。 */
 const TYPST_HEADING = /^[ \t]*(=+)[ \t]+(.+?)[ \t]*$/gm
 /** LaTeX 标题：\section / \subsection / \chapter。 */
@@ -26,6 +57,11 @@ const LATEX_LEVEL: Record<string, number> = { chapter: 1, section: 2, subsection
 const MARKDOWN_HEADING = /^[ \t]*(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$/gm
 /** Markdown 单文件论文的首行大标题是文档标题，不是章节。 */
 const MARKDOWN_TITLE = /^[ \t]*#[ \t]+[^\n]*\n?/
+/**
+ * Markdown 图片：路径可以是 `<带 空格 的路径>`，也可以不带尖括号；
+ * 后面可跟 `"标题"`。目标里的空格是文件名的一部分，不能按空白截断。
+ */
+const MARKDOWN_IMAGE = /!\[[^\]]*\]\(\s*(?:<([^>\n]+)>|([^)\n]*?))(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\)/g
 
 function markdownSections(text: string): PaperSection[] {
   const title = MARKDOWN_TITLE.exec(text)
@@ -47,15 +83,19 @@ function markdownSections(text: string): PaperSection[] {
   ).map((section) => ({ ...section, line: section.line + lineOffset }))
 }
 
+/** 把匹配到的行内路径引用转成 { target, line } 列表。 */
+function pathRefs(text: string, pattern: RegExp, group = 1): IncludeRef[] {
+  return [...text.matchAll(pattern)].flatMap((match) => {
+    const target = (match[group] ?? '').trim()
+    return target.length === 0 ? [] : [{ target, line: lineOf(text, match.index) }]
+  })
+}
+
 export const typstAdapter: PaperAdapter = {
   engine: 'typst',
   sourceExtensions: ['.typ'],
-  stripComment: (line) => {
-    const match = /(^|[^:])\/\/.*$/.exec(line)
-    if (!match) return line
-    return blankOut(line, match.index + match[1].length)
-  },
-  maskCode: (text) => maskWith(maskWith(text, /```[\s\S]*?```/g), /`[^`\n]*`/g),
+  stripComment: stripTypstComment,
+  maskCode: maskFencedCode,
   imageRefs: (text) => {
     const spans: Array<[number, number]> = []
     for (const match of text.matchAll(/#figure\s*\(/g)) {
@@ -88,21 +128,30 @@ export const typstAdapter: PaperAdapter = {
   definedCitationKeys: async (files) => {
     const keys = new Set<string>()
     for (const file of files) {
-      const noCiteCalls = file.text.replace(/\bcite\s*\([^)]*\)/g, (matched) => matched.replace(/[^\n]/g, ' '))
-      for (const match of noCiteCalls.matchAll(/<([A-Za-z][\w:.-]*)>/g)) keys.add(match[1])
-      for (const match of file.text.matchAll(/#bibliography\s*\(([^)]*)\)/g)) {
+      const text = readable(file.text, maskFencedCode, stripTypstComment)
+      for (const match of text.matchAll(/#bibliography\s*\(([^)]*)\)/g)) {
         const args = match[1]
         const sources = [...args.matchAll(/(["'])([^"'\n]+)\1/g)].map((item) => item[2])
         const inline = /\(\s*\[([^\]]+)\]/.exec(args)
         if (inline) for (const key of inline[1].split(',').map((item) => item.trim())) if (key) keys.add(key)
         for (const source of sources) {
-          const text = await readOrEmpty(resolve(dirname(file.abs), source))
-          for (const key of /\.ya?ml$/i.test(source) ? yamlKeys(text) : bibKeys(text)) keys.add(key)
+          const bibText = await readOrEmpty(resolve(dirname(file.abs), source))
+          for (const key of /\.ya?ml$/i.test(source) ? yamlKeys(bibText) : bibKeys(bibText)) keys.add(key)
         }
       }
     }
     return keys
   },
+  labelRefs: () => [],
+  definedLabelKeys: (files) => {
+    const keys = new Set<string>()
+    for (const file of files) {
+      const text = readable(file.text, maskFencedCode, stripTypstComment)
+      for (const match of text.matchAll(/<([A-Za-z][\w:.-]*)>/g)) keys.add(match[1])
+    }
+    return keys
+  },
+  includeRefs: (text) => pathRefs(text, /#include\s*\(?\s*"([^"\n]+)"/g),
   imageSearchDirs: (file) => [dirname(file.abs)],
   sections: (text) =>
     splitByHeadings(
@@ -116,12 +165,8 @@ export const typstAdapter: PaperAdapter = {
 export const latexAdapter: PaperAdapter = {
   engine: 'latex',
   sourceExtensions: ['.tex'],
-  stripComment: (line) => {
-    const match = /(^|[^\\])%.*$/.exec(line)
-    if (!match) return line
-    return blankOut(line, match.index + match[1].length)
-  },
-  maskCode: (text) => maskWith(text, /\\begin\{(verbatim|lstlisting|minted)\*?\}[\s\S]*?\\end\{\1\*?\}/g),
+  stripComment: stripLatexComment,
+  maskCode: maskLatexVerbatim,
   imageRefs: (text) => {
     const spans: Array<[number, number]> = []
     let open = -1
@@ -153,7 +198,8 @@ export const latexAdapter: PaperAdapter = {
   definedCitationKeys: async (files, main) => {
     const keys = new Set<string>()
     for (const file of files) {
-      for (const match of file.text.matchAll(/\\bibitem(?:\[[^\]]*\])?\{([^}]+)\}/g)) keys.add(match[1].trim())
+      const text = readable(file.text, maskLatexVerbatim, stripLatexComment)
+      for (const match of text.matchAll(/\\bibitem(?:\[[^\]]*\])?\{([^}]+)\}/g)) keys.add(match[1].trim())
     }
     for (const file of files) {
       const resources: string[] = []
@@ -164,12 +210,26 @@ export const latexAdapter: PaperAdapter = {
         resources.push(match[1].trim())
       }
       for (const resource of resources) {
-        const text = await readOrEmpty(resolve(dirname(main.abs), resource))
-        for (const key of bibKeys(text)) keys.add(key)
+        const bibText = await readOrEmpty(resolve(dirname(main.abs), resource))
+        for (const key of bibKeys(bibText)) keys.add(key)
       }
     }
     return keys
   },
+  labelRefs: (text) =>
+    [...text.matchAll(/\\(?:ref|eqref|pageref|autoref|cref|Cref|vref)\*?\s*\{([^}]+)\}/g)].map((match) => ({
+      keys: match[1].split(',').map((key) => key.trim()).filter(Boolean),
+      line: lineOf(text, match.index),
+    })),
+  definedLabelKeys: (files) => {
+    const keys = new Set<string>()
+    for (const file of files) {
+      const text = readable(file.text, maskLatexVerbatim, stripLatexComment)
+      for (const match of text.matchAll(/\\label\s*\{([^}]+)\}/g)) keys.add(match[1].trim())
+    }
+    return keys
+  },
+  includeRefs: (text) => pathRefs(text, /\\(?:input|include)\s*\{([^}]+)\}/g),
   imageSearchDirs: (_file, main) => {
     const dirs = [dirname(main.abs)]
     for (const match of main.text.matchAll(/\\graphicspath\{((?:\{[^}]*\})+)\}/g)) {
@@ -190,13 +250,12 @@ export const markdownAdapter: PaperAdapter = {
   engine: 'markdown',
   sourceExtensions: ['.md'],
   stripComment: (line) => line,
-  maskCode: (text) => maskWith(maskWith(text, /```[\s\S]*?```/g), /`[^`\n]*`/g),
+  maskCode: maskFencedCode,
   imageRefs: (text) =>
-    [...text.matchAll(/!\[[^\]]*\]\(\s*([^)\s]+)(?:\s+"[^"]*")?\s*\)/g)].map((match) => ({
-      target: match[1],
-      line: lineOf(text, match.index),
-      hasCaption: true,
-    })),
+    [...text.matchAll(MARKDOWN_IMAGE)].flatMap((match) => {
+      const target = (match[1] ?? match[2] ?? '').trim()
+      return target.length === 0 ? [] : [{ target, line: lineOf(text, match.index), hasCaption: true }]
+    }),
   listItems: (text) => [...text.matchAll(/^\s*(?:[-*+]|\d+[.)])\s+/gm)].length,
   citations: (text) => {
     const refs: CiteRef[] = []
@@ -211,11 +270,21 @@ export const markdownAdapter: PaperAdapter = {
     const dir = dirname(main.abs)
     for (const ext of ['.bib', '.yaml', '.yml']) {
       const name = ext === '.bib' ? 'refs.bib' : ext === '.yaml' ? 'refs.yaml' : 'refs.yml'
-      const text = await readOrEmpty(resolve(dir, name))
-      for (const key of ext === '.bib' ? bibKeys(text) : yamlKeys(text)) keys.add(key)
+      const bibText = await readOrEmpty(resolve(dir, name))
+      for (const key of ext === '.bib' ? bibKeys(bibText) : yamlKeys(bibText)) keys.add(key)
     }
     return keys
   },
+  /** Markdown 的标题锚点由渲染器生成，没有可核对的标签，引用一律不判。 */
+  labelRefs: () => [] as LabelRef[],
+  definedLabelKeys: (files) => {
+    const keys = new Set<string>()
+    for (const file of files) {
+      for (const match of maskFencedCode(file.text).matchAll(/\{#([A-Za-z][\w:.-]*)\}/g)) keys.add(match[1])
+    }
+    return keys
+  },
+  includeRefs: () => [] as IncludeRef[],
   imageSearchDirs: (file) => [dirname(file.abs)],
   sections: markdownSections,
 }

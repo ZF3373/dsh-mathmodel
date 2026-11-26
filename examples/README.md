@@ -37,8 +37,9 @@ python sample-project/code/problem1.py
   "stage": { "current": "verify", "passed": false, "missing": ["论文检查还有 3 个 error"] },
   "issues": [
     { "code": "PLACEHOLDER", "severity": "error", "file": "paper/sections/07_validation.typ", "line": 12, "message": "正文出现「待补充」", "hint": "补上真实内容，或删掉这条占位表述" },
-    { "code": "VALUE_MISSING", "severity": "error", "file": "code/problem1.py", "message": "登记值 问题一 RMSE（p1.rmse = 0.1479）没有出现在论文正文里", "hint": "在结果章节写出这个数值；确认不需要进论文就不用管" },
-    { "code": "CITE_UNRESOLVED", "severity": "error", "file": "paper/sections/02_restatement.typ", "line": 4, "message": "引用的文献键没有定义：zhang2020", "hint": "在参考文献文件里补上这条文献，或改成已有的键；不要引用没读过的文献" }
+    { "code": "INCLUDE_MISSING", "severity": "error", "file": "paper/main.typ", "line": 3, "message": "引入的源文件不存在：sections/07_validation.typ", "hint": "路径相对当前源文件所在目录；补上这个章节文件，或从主文件里删掉这行引入" },
+    { "code": "VALUE_MISSING", "severity": "error", "file": "paper/main.typ", "message": "登记值 问题一 RMSE（p1.rmse = 0.1479）没有出现在论文正文里（来源：code/problem1.py）", "hint": "在结果章节写出这个数值；确认不需要进论文就不用管" },
+    { "code": "CITE_UNRESOLVED", "severity": "error", "file": "paper/sections/02_restatement.typ", "line": 4, "message": "引用的键没有定义：zhang2020（既不在文献表里，也不是文档里的标签）", "hint": "补上这条文献或标签，或把引用改成已有的键；不要引用没读过的文献" }
   ],
   "summary": { "errors": 4, "warnings": 0, "truncated": false }
 }
@@ -60,7 +61,10 @@ python sample-project/code/problem1.py
 | 参考文献列了十几条，正文只引了两条 | `CITE_UNUSED` | 在正文相应位置引用，或从文献表删掉没用的 |
 | 某一节写了七个要点 | `LIST_HEAVY` | 改写成段落；别的节的列表不影响这一条 |
 | `## 结论` 下面空着 | `SECTION_EMPTY` | 补正文，或删掉这节 |
+| 章节文件被删了，主文件还在 `#include` 它 | `INCLUDE_MISSING` | 补回该章节文件，或删掉这行引入 |
+| LaTeX 的 `\ref` 印出「??」 | `LABEL_UNRESOLVED` | 给图、表或公式补 `\label{...}`，或改引用键 |
 | 相关系数写了 `-0.87`，登记的也是负数 | 不报（负号参与比对，`−` 与 `－` 同样识别） | — |
+| 正文里写的是全角数字 `１２３．４５` | 不报（全角数字与标点先归一化成半角再扫） | — |
 | 摘要写「覆盖率 95%」，登记的是 `0.95` | 不报（百分数两种口径都认） | — |
 
 ## 自己试
