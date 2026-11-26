@@ -14,7 +14,7 @@
 | 形态 | 单包 bundle（函数式 `apply` + `inject = ['tools']`） | 工具共用一套登记/检查内核与适配器，没有可替换的提供方 |
 | 档位 | M | 多工具 + 配置 + 随包数据，单包足够 |
 | 包名 | `dsh-mathmodel` | 匹配 `(scope/)?dsh-[a-z0-9-]+`；npm 查询 404，未被占用 |
-| 版本 | `0.2.0` | 0.1.x 三轮修复见第 13 节；0.2.0 新增翻译工作台（3 工具 + 9 检查）与文献库（1 工具 + 3 检查），参考 ZF3373/retain-pdf |
+| 版本 | `0.3.0` | 0.1.x 三轮修复、0.2.0 翻译与文献见第 13 节；0.3.0 新增桌面面板（`dsh.client` 浏览器半侧） |
 | `engines.dsh` | `>=0.2.2-rc.5 <0.3.0-0` | 本机 dsh 为预发布版本；严格 semver 下只有含同版本组预发布元的范围才覆盖它。待 G6 冷装实证 |
 | 拆包 | 不拆 | 官方明令"不要预防性拆分"；翻译与文献复用适配器与检查框架，没有需要独立演进的角色 |
 
@@ -51,6 +51,12 @@ core 层    project │ registry │ glossary │ library/* │ translate/* │ 
 数据层     项目目录：.mma/project.json、.mma/translate.json、.mma/glossary.json、
            results/registry.json、library/papers.json、paper/**、figures/**
            包内数据：guides/*.md
+
+浏览器半侧（桌面面板，与本包同一 Loader 行，随 dsh.client 进入浏览器 roster）
+  client/panel.tsx → lib/client.js（lazy-CJS factory）
+    │ slots 注册：main(keyed, key='mathmodel') + sidebar.panellist(id='mathmodel')
+    │ 数据：remote.workspaceFiles 按会话只读工作区文件
+    ▼ 同一套数据层（面板不落盘任何状态）
 ```
 
 分层原则：
@@ -299,11 +305,18 @@ interface Config {
 
 ```
 dsh-mathmodel/
-├── package.json              # dsh.bundle + engines.dsh + files
+├── package.json              # dsh.bundle + dsh.client + engines.dsh + exports./client + files
 ├── cordis.patch.yml          # 单行 insert，按包名引用
 ├── tsconfig.json             # 类型检查基准（noEmit）
 ├── tsconfig.build.json       # 构建：tsc 直接转译 src/ 到 dist/
+├── tsconfig.client.json      # 面板：tsc 转译 client/panel.tsx（classic JSX → commonjs）
 ├── tsconfig.test.json        # 测试：转译 src/ 与 test/ 到 .test-build/
+├── scripts/
+│   └── build-client.mjs      # tsc 产物 → lib/client.js（lazy-CJS factory 包装）
+├── client/
+│   └── panel.tsx             # 浏览器半侧：桌面面板（slot 注册 + workspaceFiles 只读数据）
+├── lib/
+│   └── client.js             # 预构建浏览器 bundle（随包分发，勿手改）
 ├── design.md
 ├── src/
 │   ├── index.ts
@@ -350,7 +363,7 @@ dsh-mathmodel/
 │       └── library.ts
 ├── guides/                   # 规范知识，随包分发，全部原创（含 translation.md、literature.md）
 ├── examples/                 # 对话示例与最小样例项目
-├── test/                     # 58 个用例，不需要启动 dsh
+├── test/                     # 60 个用例，不需要启动 dsh
 └── README.md
 ```
 
@@ -448,7 +461,30 @@ dsh --profile __PROFILE__
 
 ## 13. 版本变更记录
 
-### 0.2.0（当前）
+### 0.3.0（当前）
+
+**新增能力**：桌面应用「数模论文」主面板。对 dsh 桌面宿主（0.2.2-rc.5 app.asar）与随包文档（`dsh/docs/subsystems/slots.md`、`client-modules` README、`cookbook/adding-a-settings-card.md`）的实际探测确认：桌面 UI 是 slot 组合系统，`main` 是 root 作用域的 keyed slot（key = 侧边栏入口 id），`sidebar.panellist` 是全局面板图标 list；第三方 bundle 只要声明 `dsh.client`（`platform: "web"`）并随包分发预构建的 `./client` 导出，`client-modules` 就会把它扫进浏览器 roster——无需 patch 行、无签名/白名单门槛。
+
+| 变更 | 内容 |
+|---|---|
+| `dsh.client` 声明 | 单包方案：bundle 本体直接携带浏览器半侧（官方独立伴生包的做法针对内置命名空间，我们的场景一个包即可；client 半必须挂在裸包名的 Loader 行上，本包 patch 的单行 insert 恰好满足） |
+| `client/panel.tsx` | 面板源码：项目卡、四阶段推进条（客户端简化推导：报告/脚本/登记/图/论文存在性，与宿主同口径）、登记数值表、翻译工作区与术语/文献概览、三个一键动作（`uiWorkspace.startSession` 预填 prompt） |
+| 数据来源 | `remote.workspaceFiles`（宿主 workspace-files Remote）按当前会话读 `.mma/*`、`registry.json`、`papers.json`——只读；「当前会话」用 sessions store 的 `retainedBy.mainView` 引用计数，找不到时回退任一未归档会话 |
+| 构建管线 | `tsconfig.client.json`（classic JSX、commonjs、`noEmitOnError: false`）+ `scripts/build-client.mjs`（把 tsc 产物包成 `window.__ModuleLoader__.load({id, factory})` lazy-CJS factory——官方 `clientBundle` tsdown 预设不随包发布，仓库外手工复刻同一格式）；外部依赖只有 `react`（页面基座模块表键之一），无需 `dsh.client.external` |
+| package.json | `exports` 三条（`.`/`./client`/`./cordis.patch.yml`）、`files` 增加 `lib/client.js`（tarball 安装不跑 prepare 的 client 编译，产物必须随包）、`dsh.client` 字段、devDeps 加 `react` + `@types/react`（仅开发期类型检查） |
+| prepare | `--allow-missing-types`：冷装环境没有 react 类型时跳过类型检查（`--noCheck`），emit 仍有效 |
+| 测试 | 58 → 60：client bundle 格式契约（factory 头尾、自包含 require 白名单）与 package.json 声明 |
+
+**关键取舍**：
+
+- **不做独立 client 包**。官方把 UI 拆成伴生包是为了让页面随宿主行启停；我们的面板与工具同生共死，单包让安装/版本管理只剩一处。
+- **面板只读**。阶段推导是客户端简化版（不重跑 mma_check 的正文检查），verify 一律显示「以 mma_check 为准」；完整检查属于 agent，面板提供的是一键发起到会话执行。
+- **不引入基座之外的依赖**。不用 `dsh-client-ui-primitives`（避免样式系统耦合），面板用内联样式 + 语义色；`@deepseek-ai/dsh-client-ui-*` 不进 require，也不进 `dsh.client.inject` 的实际解析路径（该字段按 manifest 类型定义仅为信息性声明）。
+- **5 秒轮询跟随当前会话**。`retainedBy.mainView` 是引用计数，切到本面板后 conversation 可能释放；轮询 + 找不到主会话时回退未归档会话，保证面板总有数据源。
+
+**验证**：G2 类型检查 0 错误（host + client 两个 tsconfig）；60 用例全绿；`pnpm pack --dry-run` 清单含 `lib/client.js`；`--allow-missing-types` 冷装路径实测通过（react 类型在位与缺席两种形态）。面板在真实桌面应用中的加载待用户装进 desktop profile 重启验证（desktop profile 由应用管理，CLI 无法引导）。
+
+### 0.2.0
 
 **新增能力**：参考 ZF3373/retain-pdf 的论文翻译与论文整理功能，新增翻译工作台与文献库（详见第 10 节）。
 

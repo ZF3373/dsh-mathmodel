@@ -1,0 +1,15 @@
+{
+  "compilerOptions": {
+    "target": "ES2020",
+    "module": "commonjs",
+    "moduleResolution": "node",
+    "jsx": "react",
+    "lib": ["ES2020", "DOM"],
+    "strict": true,
+    "noEmitOnError": false,
+    "skipLibCheck": true,
+    "outDir": ".client-build",
+    "types": []
+  },
+  "include": ["client/panel.tsx"]
+}

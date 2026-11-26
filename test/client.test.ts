@@ -1,0 +1,38 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+// 编译产物在 .test-build/test/ 下，仓库根要多退一级。
+
+/** 客户端模块系统（dsh-client-modules）对第三方包的硬契约。 */
+test('client bundle 符合 lazy-CJS factory 格式，外部依赖只在基座模块表内', () => {
+  const bundle = readFileSync(new URL('../../lib/client.js', import.meta.url), 'utf8')
+  assert.ok(bundle.includes('window.__ModuleLoader__.load({id:`dsh-mathmodel`,factory:require=>{'), 'factory 头部格式不符')
+  assert.ok(bundle.trimEnd().endsWith('return module.exports}});'), 'factory 尾部格式不符')
+  assert.ok(bundle.includes('exports.apply'), '缺 exports.apply')
+  assert.ok(bundle.includes('exports.inject'), '缺 exports.inject')
+  // 客户端半侧必须自包含：require 只允许页面基座模块表的键（见 dsh-web-frontend 的 qJ()）。
+  const requires = [...bundle.matchAll(/require\("([^"]+)"\)/g)].map((match) => match[1])
+  const BASELINE = ['react', 'react/jsx-runtime', 'react-dom', 'react-dom/client', '@deepseek-ai/cordis', 'zod', '@tanstack/react-virtual', '@deepseek-ai/dsh-client-store', '@deepseek-ai/dsh-client-ui-slots', '@deepseek-ai/dsh-client-ui-primitives', '@deepseek-ai/dsh-client-ui-dockkit']
+  for (const specifier of requires) {
+    assert.ok(BASELINE.includes(specifier), `require("${specifier}") 不在基座模块表，需声明 dsh.client.external 或改用基座依赖`)
+  }
+  assert.ok(requires.includes('react'), '面板组件需要 react')
+})
+
+test('package.json 声明 dsh.client 与 ./client 导出，files 携带预构建产物', () => {
+  const manifest = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'))
+  assert.equal(manifest.dsh?.client?.platform, 'web')
+  assert.equal(manifest.exports?.['./client'], './lib/client.js')
+  assert.ok(manifest.files?.includes('lib/client.js'), 'lib/client.js 必须随包分发（tarball 安装不跑 prepare 的 client 编译）')
+  assert.equal(manifest.dsh?.bundle?.patch, './cordis.patch.yml')
+  // 面板注册的 slot 契约：main keyed slot 与侧边栏 panellist 同 id。
+  assert.ok(bundleHasSlot('main', 'key'))
+  assert.ok(bundleHasSlot('sidebar.panellist', 'id'))
+})
+
+function bundleHasSlot(name: string, idField: 'key' | 'id'): boolean {
+  const bundle = readFileSync(new URL('../../lib/client.js', import.meta.url), 'utf8')
+  return bundle.includes(`name: '${name}'`) && bundle.includes(`${idField}: PANEL_ID`)
+}
