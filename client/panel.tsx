@@ -92,6 +92,7 @@ type UiWorkspaceService = {
 }
 
 type PanelContext = {
+  get: (name: string) => unknown
   /** 右栏 tab 正文的会话作用域：宿主派发时给，apply 期没有。 */
   sessionId?: string
   slots: SlotsService
@@ -2739,12 +2740,13 @@ export async function apply(outer: PanelContext): Promise<() => Promise<void>> {
   // Cordis 的 ctx/remote 属性带上下文追踪；slot inject 会在之后的 React 渲染期执行，
   // 届时再读取或展开 outer 会抛错并被 slot 错误边界变成空白。先在 apply 期捕获普通快照。
   const services: PanelContext = {
+    get: outer.get.bind(outer),
     slots: outer.slots,
     sessions: outer.sessions,
     workspaces: outer.workspaces,
     remote: {
-      mathmodel: outer.remote.mathmodel,
-      workspaceFiles: outer.remote.workspaceFiles,
+      mathmodel: outer.get('remote.mathmodel') as RemoteService['mathmodel'],
+      workspaceFiles: outer.get('remote.workspaceFiles') as RemoteService['workspaceFiles'],
     },
     uiWorkspace: outer.uiWorkspace,
     sidebarRightTabs: outer.sidebarRightTabs,

@@ -185,7 +185,15 @@ test('客户端半侧按右栏契约注册：tab 类型、正文、侧栏入口�
   const injected: Array<{ name: string; callback: () => unknown }> = []
   const opened: string[] = []
   let typeDefinition: Record<string, unknown> | undefined
+  const mathmodel = {
+    settings: async () => ({ ok: true, value: { options: {} } }),
+  }
   const ctx = {
+    get: (name: string) => {
+      if (name === 'remote.mathmodel') return mathmodel
+      if (name === 'remote.workspaceFiles') return undefined
+      throw new Error(`unexpected service lookup: ${name}`)
+    },
     slots: {
       inject: (name: string, callback: () => unknown) => { injected.push({ name, callback }); return () => undefined },
       register: (options: Record<string, unknown>, component: unknown) => {
@@ -198,8 +206,11 @@ test('客户端半侧按右栏契约注册：tab 类型、正文、侧栏入口�
     uiWorkspace: { startSession: () => undefined },
     remote: {
       $mount: async () => async () => undefined,
-      mathmodel: {
-        settings: async () => ({ ok: true, value: { options: {} } }),
+      get mathmodel(): never {
+        throw new Error('remote.mathmodel must be read through ctx.get during apply')
+      },
+      get workspaceFiles(): never {
+        throw new Error('remote.workspaceFiles must be read through ctx.get during apply')
       },
     },
     sidebarRightTabs: {
