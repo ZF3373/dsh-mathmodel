@@ -7,20 +7,20 @@
 
 **给谁**：在 dsh 里做数学建模竞赛（国赛、美赛等）或写科研论文的人；也要读外文文献、翻译自己的论文。
 **解决什么**：模型写作时编造数值、漏引图表、留占位符、泄露内部文件名，以及流程靠自觉、阶段产物不齐就往下走；翻译时改数字、丢公式、翻代码、术语前后不一；引用文献时元数据凭空编造。
-**怎么用**：装进 profile 后，对话里按"初始化 → 取规范 → 建模 → 编码并登记结果 → 写作 → 校验"走；翻译与文献是附加工作流（工作区 + 术语表 / 文献库 + 专项校验）。每一步由工具给出确定性的状态或问题清单。
+**怎么用**：装进 profile 后，以桌面面板为主体完成「初始化 → 建模/编码产物管理 → 写作/编辑 → 校验」；翻译、文献、工作流审批、审稿与图表重绘也都在面板直接执行。AI 只提供生成内容与解释建议，不再承担必经操作。
 
 | 项 | 决定 | 依据 |
 |---|---|---|
 | 形态 | 单包 bundle（函数式 `apply` + `inject = ['tools']`） | 工具共用一套登记/检查内核与适配器，没有可替换的提供方 |
 | 档位 | M | 多工具 + 配置 + 随包数据，单包足够 |
 | 包名 | `dsh-mathmodel` | 匹配 `(scope/)?dsh-[a-z0-9-]+`；npm 查询 404，未被占用 |
-| 版本 | `0.5.0` | 0.1.x 三轮修复、0.2.0 翻译与文献、0.3.0 桌面面板、0.4.0 文件总管见第 13 节；0.5.0 参考 Modex-MH-Agent 升级为流水线形态：工作流引擎、对抗审稿循环、审批门、面板时间线与图表库 |
+| 版本 | `0.6.0` | 0.1.x–0.4.0 工具/翻译/文献/文件面板见第 13 节；0.5.0 增加工作流、审批门与审稿循环；0.6.0 把面板改成操作主体，新增 owner-only Remote 直连、文件直改与宿主模型独立生成 |
 | `engines.dsh` | `>=0.2.2-rc.5 <0.3.0-0` | 本机 dsh 为预发布版本；严格 semver 下只有含同版本组预发布元的范围才覆盖它。待 G6 冷装实证 |
 | 拆包 | 不拆 | 官方明令"不要预防性拆分"；翻译与文献复用适配器与检查框架，没有需要独立演进的角色 |
 
 ## 2. 定位与边界
 
-**定位**：流程与质检插件。赛题解读、建模思路、代码与绘图、结果分析、论文结构、翻译本身、文献阅读、审稿意见的生成与修改执行都由模型用 dsh 内置的 `bash` / 文件 / `web` 完成；插件只补模型做不稳的确定性部分。0.5.0 起参考 Modex-MH-Agent 的流水线形态：插件 additionally 负责**工作流步骤与审批门的状态机**、**对抗审稿轮次的登记与核验**——这两件事是事件与契约，不是内容生成，仍在本插件的责任边界内。
+**定位**：面板优先的流程、质检与自动化执行插件。0.6.0 起，确定性操作由面板经 owner-only Remote 直连宿主；翻译续写、对抗审稿、图表重绘由宿主当前模型独立生成，不进入会话、不读取聊天上下文。插件仍负责模型做不稳的契约部分：阶段产物、数值来源、图表引用、翻译保真、文献核验、工作流状态与审批记录。
 
 | 能力 | 责任方 | 插件介入 |
 |---|---|---|
@@ -30,50 +30,57 @@
 | 论文结构搭建 | 模型 | `mma_init` 生成章节骨架 |
 | 公式图表规范 | `mma_check` | 引用存在性、caption、引用键 |
 | 文本润色 | 模型 | `mma_check` 报占位符、内部泄露、列表式写作 |
-| 翻译执行（含 PDF→文本的前置转换） | 模型（内置 bash + 自身） | `mma_translate` 给语义单元计划与进度；`mma_glossary` 统一术语；`mma_check(scope="translate")` 核对数字、公式、代码、引用与残留 |
-| 文献阅读与元数据录入 | 模型 | `mma_library` 登记元数据；`mma_check(scope="library")` 核对文件存在性、查重、bib 覆盖 |
-| 流水线推进与关键处拍板 | 模型执行 + **用户决策** | `mma_workflow` 给步骤时间线与审批门；approve/revise 事件落盘；规范明令 agent 必须先取得用户明确同意才能记 approve |
-| 对抗审稿（跨模型） | 模型（宿主切换执行者/评审者模型） | `mma_review` 登记轮次、强制评审者≠执行者、轮数上限、评分趋势与审后改动检测；规范给评审 rubric |
+| 翻译执行 | 宿主当前模型 | 面板 `translateContinue` 直连生成并写回；`mma_translate`/`mma_glossary` 建工作区与术语；`mma_check(scope="translate")` 核对保真 |
+| 文献阅读与元数据录入 | 用户/模型 | 面板可直接登记；`mma_library` 落库，`mma_check(scope="library")` 核对文件存在性、查重、bib 覆盖 |
+| 流水线推进与关键处拍板 | **面板执行 + 用户决策** | `mma_workflow` 给时间线与审批门；面板直接记录 approve/revise，未取得明确同意不得放行 |
+| 对抗审稿（跨模型） | 宿主当前模型任评审者，执行者身份由用户填写 | `reviewRun` 独立生成评审并登记；`mma_review` 强制 reviewer≠executor、轮数上限、趋势与审后改动检测 |
 
-**不做**：内置赛事模板、编译 PDF、PDF 解析与保留排版渲染（RetainPDF 的领域，模型用 bash 调 pymupdf/MinerU 等外部工具完成转换）、云端 code interpreter、联网搜索、**插件内调用模型 API**（跨模型审稿靠宿主切换模型实现，插件只登记与核验身份）、WebUI（面板仍是宿主 slot 内的只读视图 + 发起会话）、代跑求解代码、调用外部翻译 API。
+**不做**：内置赛事模板、编译 PDF、PDF 解析与保留排版渲染、云端 code interpreter、联网搜索、外部翻译 API、无人值守自动投稿。0.6.0 起允许插件通过宿主 `ctx.llm` 调用当前模型、通过 `ctx.shell` 执行受限绘图代码；不读取会话消息，不自行管理模型密钥。
 
-**0.5.0 推翻的旧限制**（用户授权「必要时可推翻之前的限制」）：
+**0.6.0 推翻的旧限制**（用户要求「各种操作提供在面板中操作，AI 只是辅助」）：
 
 | 旧限制 | 新口径 | 理由 |
 |---|---|---|
-| 阶段与进度一律由产物推导，不存状态 | **步骤完成仍由产物推导**；模板选择、审批事件、审稿轮次三类**事件**落盘（`.mma/workflow.json`、`.mma/review.json`） | 审批与审稿是发生过的事，无法从产物反推；产物推导原则对「完成度」仍然成立 |
-| 不做多模型路由 | 插件仍不调模型；但登记并核验「评审者≠执行者」的跨模型审稿契约 | Modex 的对抗审稿机制基础是身份隔离，不是路由本身 |
-| 面板只有文件与总览两视图 | 增加「流水线」（步骤时间线 + 拍板条 + 审稿趋势）与「图表库」（全部图集中一页 + 换画法） | 对齐 Modex「看步骤 → 中途拍板 → 收产物 → 改图」的交互主线；面板仍只读，动作一律预填 prompt 发起会话 |
+| 面板只读，修改一律预填 prompt 开会话 | 面板经 `mathmodel` Remote 直接执行工具与文件操作；AI 仅保留解释建议入口 | 确定性操作不应污染聊天上下文，也不应依赖 agent 循环 |
+| 插件内不调用模型 API | 翻译续写、审稿、图表重绘由宿主当前模型独立生成 | 生成任务仍在宿主权限与密钥边界内，但不创建会话 |
+| 图表重绘只给建议 | 模型生成 Python，宿主 shell 执行；审计写入路径、超时、备份与失败回滚 | 面板成为可操作主体，同时保留安全边界 |
+| 文件删除即物理丢失 | 删除移入 `.mma/trash/`，写入原子替换，重命名拒绝覆盖 | 面板直改需要可恢复性与防误操作 |
 
 ## 3. 架构
 
 ```
-模型（dsh agent）
-  │ 调用
-  ▼
-tools 层   src/tools/{init,guide,record,check,translate,glossary,library,workflow,review}.ts   ← 手查参数 + 调 core + 返回规范值
-  │
-  ▼
+浏览器半侧（桌面面板）
+  client/remote.ts（descriptor + 调用封装） / client/panel.tsx
+    │ slots 注册：main(keyed, key='mathmodel') + sidebar.panellist(id='mathmodel')
+    │ remote.workspaceFiles：只读预览
+    │ remote.mathmodel.$mount：owner-only 直连
+    ▼
+宿主 Remote 层  src/remote/*
+  MathModelRemote(TypertRemoteService) → 独立端点
+    ├─ 工具端点：复用 src/tools/* 的 execute 与既有校验
+    ├─ 文件端点：路径校验 / 原子写 / trash / 重命名
+    └─ 生成端点：ctx.llm 当前模型 + ctx.shell 受限执行
+    │
+    ▼
+tools 层   src/tools/{init,guide,record,check,translate,glossary,library,workflow,review}.ts
+    │
+    ▼
 core 层    project │ registry │ glossary │ library/* │ translate/* │ workflow/* │ review/* │ guides │ inspect │ checks/* │ paper/adapters
            ← 不碰 ctx，不启动 dsh 即可单测
-  │
-  ▼
+    │
+    ▼
 数据层     项目目录：.mma/project.json、.mma/translate.json、.mma/glossary.json、
            .mma/workflow.json（模板 + 审批事件）、.mma/review.json（审稿轮次）、
-           results/registry.json、library/papers.json、paper/**、figures/**
-           包内数据：guides/*.md
+           .mma/trash/**、.mma/backups/**、results/registry.json、library/papers.json、
+           paper/**、figures/**、包内 guides/*.md
 
-浏览器半侧（桌面面板，与本包同一 Loader 行，随 dsh.client 进入浏览器 roster）
-  client/panel.tsx → lib/client.js（lazy-CJS factory）
-    │ slots 注册：main(keyed, key='mathmodel') + sidebar.panellist(id='mathmodel')
-    │ 数据：remote.workspaceFiles 按会话只读工作区文件
-    ▼ 同一套数据层（面板不落盘任何状态）
+模型（dsh agent）仍可调用同一套九个工具；面板直连与模型工具调用共享 core，互不污染上下文。
 ```
 
 分层原则：
 
 1. **core 不碰 `ctx`**。只接收路径与文本，返回结构化结果。检查上下文命名为 `paper` / `check`，翻译上下文命名为 `ctx`（`TranslateContext`），不与 Cordis 的 `ctx` 混淆。
-2. **工具层薄**。每个工具只做三件事：手查 schema 表达不了的约束并以 `ToolArgsError` 拒绝、调 core、按 `output.schema` 返回规范值。`src/tools/` 之外的代码不导入 `dsh-tools`。
+2. **工具层薄**。每个工具只做三件事：手查 schema 表达不了的约束并以 `ToolArgsError` 拒绝、调 core、按 `output.schema` 返回规范值。Remote 工具端点复用同一 `execute`，不复制业务逻辑；只有文件与生成端点放在 `src/remote/`。
 3. **检查表驱动**。每项检查是一个判定函数，新增检查只加一条记录。
 4. **完成度由产物推导，事件才落盘**。`stage` 与步骤完成度不写进状态文件，按产物推导；落盘的只有三类事件：工作流模板选择、审批决定（approve/revise）、审稿轮次。翻译进度同样不存——按译文文件里有没有对应正文推导。
 5. **引擎无关**。检查逻辑只认适配器回答的九个问题（注释、代码块、图引用、文献引用、标签、引入、切节、公式、代码块提取），Typst / LaTeX / Markdown 各实现一份；翻译检查复用同一批适配器。
@@ -107,6 +114,14 @@ core 层    project │ registry │ glossary │ library/* │ translate/* │ 
 | 审稿状态 | `src/review/state.ts` | `.mma/review.json` 读写校验；轮次 upsert 与输入校验 |
 | 审稿检查 | `src/review/checks.ts` | `REVIEW_SCORE_DROP` / `REVIEW_STALE` |
 | 工具 | `src/tools/*.ts` | 九个工具定义与共享 schema |
+| 宿主 Remote | `src/remote/index.ts` | `MathModelRemote(TypertRemoteService)`；owner 检查、工具复用、文件与生成端点 |
+| 文件安全 | `src/remote/files.ts` | 工作区路径/符号链接校验、原子写、trash 删除、拒绝覆盖重命名 |
+| 模型生成 | `src/remote/generation.ts` | 当前模型选择、`ctx.llm.stream()` 文本拼接、JSON/围栏清理 |
+| 翻译续写 | `src/remote/translate.ts` | 下一节选择、术语提示、译文段落替换与写回 |
+| 审稿生成 | `src/remote/review.ts` | rubric + 论文材料、JSON 评审解析、跨模型校验与轮次落盘 |
+| 图表重绘 | `src/remote/figure.ts` | Python 代码生成、shell 审计执行、备份、替换与失败回滚 |
+| 客户端 Remote | `client/remote.ts` | zod descriptor、`$mount` 调用封装、Remote 错误转换 |
+| 桌面面板 | `client/panel.tsx` | 文件/总览/流水线/图表库；所有主要操作直接调用 Remote，AI 仅辅助 |
 
 ## 5. 关键接口
 
@@ -569,9 +584,9 @@ dsh --profile __PROFILE__
 | 关键处停下来由用户拍板 | 审批门 + approve/revise 事件落盘 + 面板拍板条 | Modex 三动作（确认/修改/单步重跑）；本插件确认/修改两动作，重跑交给会话 |
 | 跨模型对抗审稿，最多 4 轮，评分逐轮爬升 | `mma_review` 强制 reviewer≠executor、轮数上限、`REVIEW_SCORE_DROP`/`REVIEW_STALE` | Modex 自动路由多模型；本插件靠宿主切换模型，插件只登记核验身份 |
 | 实验闭环（代码→审查→部署→结果→消融） | research 的 experiment 步骤 + `guides/experiment.md` 基线/消融契约 | Modex 有 GPU 部署；本插件不代跑代码，部署由模型用 bash 完成 |
-| 图表库 + 换画法 | 面板「图表库」视图 + 换画法预填 prompt | Modex 一键换图；本插件诊断→建议→等确认→改代码重生成 |
+| 图表库 + 换画法 | 面板「图表库」直接生成代码、执行、备份并替换 | Modex 一键换图；本插件把生成与执行放在宿主 Remote 边界内 |
 | 53+ 纯 Markdown 技能，零锁定 | `guides/*.md` 按主题取，新增 review / experiment 两主题 | 同构：都是 Markdown 规范，任意 LLM 可读 |
-| 一句话启动、对话修改 | 面板各动作预填 prompt 发起会话；修改一律交给 agent | Modex 是独立客户端；本插件寄生在 dsh 会话里 |
+| 一句话启动、对话修改 | 面板直接完成主要操作；AI 仅解释建议 | Modex 是独立客户端；本插件仍是 dsh bundle，但不再寄生在会话流程里 |
 
 **不继承**：Modex 的「≤6h 全自动无人值守」与「醒来收 PDF」——本插件的审批门刻意在关键处停下等人，且编译 PDF、联网检索、模型额度都不在插件范围内。自动化程度让位于可控性与学术诚信（产出须人工复核，定位辅助而非代写代投）。
 
@@ -586,6 +601,8 @@ dsh --profile __PROFILE__
 | G4 二轮（0.1.x 完善） | 通过 | 临时 profile 用 tarball 安装后复跑探针：四个工具注册并调用成功，`--dump-config` 可见本层；行为探针实测负值与百分数不再误报 `VALUE_MISSING`、`CITE_UNUSED` 与 `ABSTRACT_NO_VALUE` 按预期报出、单节列表多不误报 `LIST_HEAVY`、`project.json` 的 `engine` 非法返回 `MathModelError` / `MMA_INVALID_PROJECT`。验证用的 profile 与 tarball 已删除 |
 | G4 三轮（0.1.2） | 通过 | 临时 profile 用 tarball 安装 0.1.2，探针在宿主 `ToolsService` 里确认四个 `mma_*` 注册（33 个工具）；行为探针实测：Typst 项目里全角数字 `０．１４７９` 不再报 `VALUE_MISSING`、摘要里的全角数字不再报 `ABSTRACT_NO_VALUE`、被删掉的章节文件报 `INCLUDE_MISSING`；LaTeX 项目里找不到的 `\ref` 报 `LABEL_UNRESOLVED`、已定义的 `\label` 不报；Markdown 项目里带空格的图片路径 `figures/a b.png` 零问题；登记表里放 `null` 条目时返回 `MathModelError` / `MMA_INVALID_PROJECT` 而不是 `TypeError`。验证用的 profile、探针与 tarball 已删除 |
 | G2 二轮（0.5.0） | 通过 | `pnpm test` 73 个用例全绿（新增工作流状态机/审批门/科研六步映射、审稿校验/趋势/轮数上限、九工具注册与参数说明）；`pnpm run typecheck` 宿主与客户端两套 tsconfig 均 0 错误；客户端 bundle 契约测试通过 |
+| G2 三轮（0.6.0） | 通过 | `pnpm test` 91 个用例全绿：Remote 端点、owner 限制、descriptor/宿主签名一致性、路径安全、原子写、trash、重命名、模型流、翻译写回、审稿登记、图表执行回滚；`pnpm run typecheck` 宿主/客户端/测试三套 tsconfig 均 0 错误 |
+| 0.6.0 桌面验收 | 待做 | 安装进 desktop profile 并重启，验证 `$mount`、文件保存、宿主模型生成不创建会话 |
 
 未做：模型在对话里主动调用工具。测试 profile 没有模型密钥，改为用探针在宿主里直接调用工具，走的是与 agent 循环相同的 `ToolsService.execute`。
 
@@ -605,7 +622,34 @@ dsh --profile __PROFILE__
 
 ## 13. 版本变更记录
 
-### 0.5.0（当前）
+### 0.6.0（当前）
+
+**新增能力**：面板从「只读状态 + AI 提示词入口」改成主要操作界面。用户明确要求各种操作直接在面板完成，AI 只作为辅助；为此新增浏览器到宿主的 owner-only Remote 通道。
+
+| 变更 | 内容 |
+|---|---|
+| 宿主 Remote | `MathModelRemote extends TypertRemoteService`，namespace `mathmodel`；工具端点复用九个工具的 `execute`，不复制业务逻辑 |
+| 客户端直连 | `client/remote.ts` 定义 zod descriptor 并在 `apply` 中 `$mount`；`panel.tsx` 直接调用，不再为必经操作预填 prompt |
+| 文件直改 | 文本编辑、新建、重命名、删除；工作区路径与符号链接校验、2MB 上限、原子替换、`.mma/trash/` 删除备份、拒绝覆盖 |
+| 面板表单 | 初始化、数值登记、术语、文献、翻译工作区、检查结果、审批与审稿都有面板入口 |
+| 宿主生成 | `generateText` 使用 `agentDefaultModel.currentSelection()` + `ctx.llm.stream()`，不读取会话消息 |
+| 翻译续写 | 自动找下一未译节，带术语提示生成译文，按章节替换/创建目标文件并写回 |
+| 审稿生成 | 读取 rubric 与论文源文件，当前模型输出 JSON，校验 reviewer≠executor 后写入 `.mma/review.json` |
+| 图表重绘 | 当前模型生成 Python；`ctx.shell` 在项目目录执行，Python audit hook 拒绝工作区外写入；120s 超时；成功替换，失败回滚；备份在 `.mma/backups/` |
+| AI 辅助 | 仅保留「让 AI 解释」，提示词明确不建议修改文件；翻译/审稿/重绘不再开会话 |
+| 客户端构建 | `scripts/build-client.mjs` 支持 `panel.tsx` + `remote.ts` 两个本地模块，仍输出单文件 lazy-CJS factory；新增基座依赖 `zod` |
+| 依赖 | 新增 peer/dev `@deepseek-ai/dsh-typert-protocol`；客户端 dev `zod` 并声明 `dsh.client.inject` |
+
+**关键取舍**：
+
+- **面板是主体，AI 是辅助**。确定性操作直连宿主，避免把状态、错误与中间产物塞进聊天上下文。
+- **Remote 复用工具执行器**。面板与模型看到同一套参数校验、核心函数与返回值，只改调用入口，不改业务契约。
+- **生成任务无会话**。只发送任务所需材料，不读取历史；审稿仍保留跨模型身份约束。
+- **直改必须可恢复**。原子写、trash、备份与回滚是面板获得写权限后的配套安全边界。
+
+**验证**：91 个用例与三套 tsconfig 全绿；桌面真实加载待安装重启验收。
+
+### 0.5.0
 
 **新增能力**：参考 Modex-MH-Agent 把插件从「七工具 + 文件面板」升级为流水线形态（详见第 5.5、10 节）。用户授权推翻「不存状态 / 不做多模型路由 / 面板两视图」三条旧限制。
 

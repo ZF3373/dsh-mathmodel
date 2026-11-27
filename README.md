@@ -2,31 +2,32 @@
 
 面向数学建模竞赛与科研论文写作的 DeepSeek Harness（dsh）组合包：九个工具加一个桌面面板，管流程、管数值、管校验，也管翻译、文献、工作流与对抗审稿。
 
-> 它不替模型建模、写代码、写论文、做翻译——这些 dsh 内置的 bash / 文件 / web 加模型本身已经能做。
-> 它只补模型做不稳的部分：阶段产物是否齐备、论文数值是否有据、图表引用是否成立、
-> 译文有没有改数字丢公式、引用的文献是否真实存在。
+> 面板是操作主体：项目初始化、文件编辑、数值/术语/文献登记、检查、工作流审批、翻译续写、审稿与图表重绘都直接在面板完成。
+> AI 只负责生成内容与解释建议，不再承载必经操作流程；生成任务由宿主当前模型独立执行，不读取或写入聊天上下文。
 >
 > 本包是 dsh 组合包（bundle），被 profile 列出时才激活。GitHub 仓库话题请带 `dsh-plugin`，这是官方唯一的发现机制。
 
 ## 桌面面板
 
-本包声明了 `dsh.client`（浏览器半侧）：装进 profile 后，桌面应用的左侧栏会出现「数模论文」面板入口。面板是一个 agent 工作台式的项目总管——
+本包声明了 `dsh.client`（浏览器半侧）：装进 profile 后，桌面应用的左侧栏会出现「数模论文」面板入口。面板是项目总管，也是主要操作界面——
 
-- **文件**（默认视图）：左侧是按类别分组的文件树（论文初稿 / 论文图表 / 分析与管理 / 结果与登记 / 求解代码 / 文献库 / 译文，各带数量），顶部「搜文件」按名字与路径全工作区搜索；点开的文件成为右侧标签页——文本分页预览、图片缩放预览、PDF 内嵌预览，工具条上有 **让 AI 处理** 与 **下载**
-- **流水线**：步骤时间线（完成 / 进行中 / 等待拍板 / 未开始），审批门处出现决策条——「确认继续」与「提交修改意见」都以预填 prompt 交给 agent 记录；科研模板附审稿评分趋势卡与「发起下一轮审稿」
-- **图表库**：`figures/` 下全部图的缩略图画廊，点开大图可缩放（25%–400%），「换画法」把诊断与重绘要求预填进新会话
-- **总览**：项目卡（竞赛/科研、引擎、语言、子问题数）、四阶段推进条、登记数值表、翻译工作区、文献库状态
-- 一键动作：「在会话中初始化项目」「在会话中运行 mma_check」「继续翻译」「启动工作流」等
+- **文件**（默认视图）：分组文件树、全工作区搜索、多标签预览；文本可直接编辑，支持新建、重命名、删除。删除进入 `.mma/trash/`，写入采用原子替换
+- **总览**：项目卡、四阶段推进条、登记数值表、翻译工作区、文献库状态；初始化、登记数值、添加术语、登记文献、建立翻译工作区都有面板入口
+- **流水线**：步骤时间线（完成 / 进行中 / 等待拍板 / 未开始）；「确认继续」「提交修改意见」直接写入审批记录，科研模板可直接发起下一轮对抗审稿
+- **图表库**：`figures/` 缩略图画廊、25%–400% 缩放；「换画法」由宿主当前模型生成 Python 代码并执行，成功后才替换图片，原图与原代码保留备份
+- **翻译**：面板直接调用宿主当前模型续写下一节，保留公式、代码、数字、引用与术语；完成后直接写回译文
+- **检查**：`mma_check` 的结果在面板内展开，显示错误/警告、文件位置与修复建议
+- **AI 辅助**：仅保留「让 AI 解释」等可选建议入口，不承担初始化、登记、审批、翻译或重绘的必经步骤
 
-面板对文件只读（经宿主的 workspace-files 服务）；**修改全部交给 agent**——「让 AI 处理」就是用该文件路径预填 prompt 开新会话，agent 直接动手改。浏览器半侧是预构建的 `lib/client.js`（lazy-CJS factory，React 由页面基座提供），随包分发，安装后重启 dsh 即生效。
+面板通过 owner-only 的 `mathmodel` Remote 命名空间直连宿主；文件预览仍走宿主 `workspace-files`，文件修改走插件 Remote。浏览器半侧是预构建的 `lib/client.js`（lazy-CJS factory，React 与 zod 由页面基座提供），随包分发，安装后重启 dsh 即生效。
 
 ## 验证过的内容
 
 在 dsh `0.2.2-rc.5` 上实测：从 GitHub 按 commit 冷装，经 `allowBuilds` 授权后构建成功；工具在宿主工具表中注册并可调用；参数错误与未初始化错误在工具结果里保留了 `name` 与 `code`。0.1.x 的三轮实测记录见 [design.md](design.md) 第 11 节。
 
-0.2.0 新增翻译与文献两块能力；0.3.0 新增桌面面板；0.4.0 把面板扩成文件总管（分组树/搜索/多标签预览/让 AI 处理）。0.5.0 参考 Modex 的工作流形态新增三块：工作流流水线（竞赛四步 / 科研六步，审批门由用户拍板）、跨模型对抗审稿循环（默认 ≤4 轮、80 分达标）、面板的流水线与图表库视图。73 个用例覆盖翻译工作区、九项翻译检查、文献库三项检查、工作流状态机与审批门、审稿校验与趋势检查、客户端 bundle 契约与全部参数手查，`pnpm test` 全绿。
+0.2.0 新增翻译与文献；0.3.0 新增桌面面板；0.4.0 扩成文件总管；0.5.0 参考 Modex 增加工作流流水线、审批门与对抗审稿循环。0.6.0 把面板改造成操作主体：新增 owner-only Remote 端点、文件直改与安全备份、宿主当前模型独立生成，翻译/审稿/重绘不再打开会话。91 个用例覆盖 Remote 端点、descriptor 一致性、路径安全、原子写、删除备份、重命名、模型流式调用、翻译写回、审稿登记、图表执行回滚、既有九工具与客户端 bundle 契约，`pnpm test` 全绿。
 
-未实测：模型在对话里主动调用工具（验证用的测试 profile 没有模型密钥，改为直接调用工具）；面板在真实桌面应用中的加载（需要装进 desktop profile 重启验证）。
+桌面端验收项：安装 0.6.0 并重启 dsh，验证面板 Remote 挂载、文件保存、宿主模型生成不创建会话。
 
 ## 九个工具
 
@@ -42,7 +43,16 @@
 | `mma_glossary` | 登记术语表（源文术语 → 规定译法），按 `term` 覆盖 | 动笔翻译之前 |
 | `mma_library` | 登记文献元数据到 `library/papers.json`，按 `key` 覆盖 | 开始读一篇文献时 |
 
-工作流模板：竞赛（kind=contest）走 建模 → 编码 → 撰写 → 校验，建模与校验是审批门；科研（kind=paper）走 文献综述 → 想法生成 → 新颖性验证 → 实验闭环 → 论文撰写 → 对抗审稿，新颖性、实验与审稿是审批门。步骤完成度由产物推导，审批决定持久化在 `.mma/workflow.json`，审稿轮次在 `.mma/review.json`；不启动工作流时 `mma_check` 行为与旧版完全一致。审批门处 agent 必须停下来向用户汇报并等表态，未取得明确同意不得记录 approve。
+面板直连使用同一套核心逻辑，但不经过模型工具调用。`mathmodel` Remote 命名空间提供：
+
+- 项目与登记：`init`、`guide`、`record`、`check`、`translateWorkspace`、`glossary`、`library`
+- 工作流与审稿：`workflowStart`、`workflowStatus`、`workflowApprove`、`reviewStatus`、`reviewRecord`、`reviewRun`
+- 文件直改：`readText`、`writeText`、`createFile`、`deleteFile`、`renameFile`
+- 宿主生成：`translateContinue`、`figureReplan`
+
+所有端点只允许 owner 页面调用；项目路径限制在当前工作区内，文本写入原子化，删除进入 `.mma/trash/`。生成任务使用 `agentDefaultModel.currentSelection()` 选择的当前模型，不读取会话消息。
+
+工作流模板：竞赛（kind=contest）走 建模 → 编码 → 撰写 → 校验，建模与校验是审批门；科研（kind=paper）走 文献综述 → 想法生成 → 新颖性验证 → 实验闭环 → 论文撰写 → 对抗审稿，新颖性、实验与审稿是审批门。步骤完成度由产物推导，审批决定持久化在 `.mma/workflow.json`，审稿轮次在 `.mma/review.json`；不启动工作流时 `mma_check` 行为与旧版完全一致。审批门处面板必须等待用户明确点击「确认继续」或提交修改意见，未取得明确同意不得记录 approve。
 
 `mma_check` 的 scope：
 
@@ -110,7 +120,7 @@
 ## 安装
 
 ```sh
-dsh plugin --profile __PROFILE__ add github:__OWNER__/dsh-mathmodel#v0.5.0
+dsh plugin --profile __PROFILE__ add github:__OWNER__/dsh-mathmodel#v0.6.0
 ```
 
 从 GitHub 安装拉的是源码。首次 `add` 会因为 pnpm 不允许运行构建脚本而失败，`dsh` 会指出修法：
@@ -130,7 +140,7 @@ allowBuilds:
 
 | 方式 | 命令 | 说明 |
 |---|---|---|
-| tarball | `pnpm pack`，再 `dsh plugin --profile __PROFILE__ add ./dsh-mathmodel-0.5.0.tgz` | 不需要授权构建，与 GitHub 安装的形态一致 |
+| tarball | `pnpm pack`，再 `dsh plugin --profile __PROFILE__ add ./dsh-mathmodel-0.6.0.tgz` | 不需要授权构建，与 GitHub 安装的形态一致 |
 | 本地目录 | `dsh plugin --profile __PROFILE__ add ./dsh-mathmodel` | 链接方式，本包会从自己目录解析依赖而不是宿主的，只适合开发调试 |
 | GitHub | 见上 | 需要授权构建，发布后的正式安装方式 |
 
@@ -175,7 +185,7 @@ dsh --profile __PROFILE__
 
 ```sh
 pnpm install
-pnpm test          # 73 个用例，不需要启动 dsh
+pnpm test          # 91 个用例，不需要启动 dsh
 ```
 
 ## 扩展
@@ -198,9 +208,9 @@ dsh plugin --profile __PROFILE__ remove dsh-mathmodel
 
 | 插件版本 | dsh 版本 |
 |---|---|
-| 0.5.x、0.4.x、0.3.x、0.2.x、0.1.x | `>=0.2.2-rc.5 <0.3.0-0` |
+| 0.6.x、0.5.x、0.4.x、0.3.x、0.2.x、0.1.x | `>=0.2.2-rc.5 <0.3.0-0` |
 
-运行时依赖均为 dsh 自带的包，没有第三方依赖：`@deepseek-ai/cordis ~4.1.0`、`@deepseek-ai/dsh-tools`、`@deepseek-ai/dsh-error`、`@deepseek-ai/schemastery ~3.19.0`。
+运行时依赖均为 dsh 自带的包，没有第三方业务运行时依赖：`@deepseek-ai/cordis ~4.1.0`、`@deepseek-ai/dsh-tools`、`@deepseek-ai/dsh-error`、`@deepseek-ai/dsh-typert-protocol`、`@deepseek-ai/schemastery ~3.19.0`。客户端 descriptor 使用页面基座提供的 `zod`；宿主生成与脚本执行复用 `ctx.llm` 与 `ctx.shell`。
 
 ## 致谢
 

@@ -25,9 +25,10 @@ rmSync(buildDir, { recursive: true, force: true })
 // 冷装环境没有 react 类型：--allow-missing-types 连类型检查一起跳过（emit 不受影响）。
 const tscArgs = allowMissingTypes ? ['tsc', '-p', 'tsconfig.client.json', '--noCheck'] : ['tsc', '-p', 'tsconfig.client.json']
 const result = spawnSync('npx', tscArgs, { cwd: root, stdio: 'inherit', shell: process.platform === 'win32' })
+const remotePath = join(buildDir, 'remote.js')
 const compiled = join(buildDir, 'panel.js')
-if (!existsSync(compiled)) {
-  console.error('build-client: tsc 未产出 .client-build/panel.js')
+if (!existsSync(remotePath) || !existsSync(compiled)) {
+  console.error('build-client: tsc 未产出 .client-build/remote.js 或 .client-build/panel.js')
   process.exit(1)
 }
 if (result.status !== 0 && !allowMissingTypes) {
@@ -35,15 +36,22 @@ if (result.status !== 0 && !allowMissingTypes) {
   process.exit(result.status ?? 1)
 }
 
-const body = readFileSync(compiled, 'utf8').trimEnd()
+const remoteBody = readFileSync(remotePath, 'utf8').trimEnd()
+const panelBody = readFileSync(compiled, 'utf8').trimEnd().replace('require("./remote.js")', '__remote')
 const banner = [
-  '// 由 scripts/build-client.mjs 生成，勿手改；源码在 client/panel.tsx。',
+  '// 由 scripts/build-client.mjs 生成，勿手改；源码在 client/panel.tsx 与 client/remote.ts。',
   '// dsh 客户端模块系统 lazy-CJS factory：运行时只登记 factory，物化时才执行模块体。',
-  `window.__ModuleLoader__.load({id:\`${PACKAGE_ID}\`,factory:require=>{var module={exports:{}};var exports=module.exports;Object.defineProperty(exports,Symbol.toStringTag,{value:\`Module\`});`,
+  `window.__ModuleLoader__.load({id:\`${PACKAGE_ID}\`,factory:require=>{`,
 ].join('\n')
-const footer = '\nreturn module.exports}});\n'
+const body = [
+  `const __remote=(()=>{var module={exports:{}};var exports=module.exports;Object.defineProperty(exports,Symbol.toStringTag,{value:\`Module\`});${remoteBody}\nreturn module.exports})()`,
+  `const __localRequire=(id)=>id==='./remote.js'?__remote:require(id)`,
+  `const __panel=(()=>{var module={exports:{}};var exports=module.exports;Object.defineProperty(exports,Symbol.toStringTag,{value:\`Module\`});const require=__localRequire;${panelBody}\nreturn module.exports})()`,
+  'return __panel',
+].join('\n')
+const footer = '\n});\n'
 
 mkdirSync(dirname(outFile), { recursive: true })
-writeFileSync(outFile, `${banner}\n${body}\n${footer}`)
+writeFileSync(outFile, `${banner}\n${body}${footer}`)
 rmSync(buildDir, { recursive: true, force: true })
 console.log(`build-client: 已写出 ${outFile}（${PACKAGE_ID}，${body.length} 字节模块体）`)

@@ -5,13 +5,13 @@
  * 的 id 同值即成为侧边栏可选面板（官方范本：dsh-client-ui-plugin-manager）。
  *
  * 布局（参考 agent 工作台）：左侧分组文件树 + 搜索，右侧多标签预览
- * （文本分页、图片缩放、PDF 内嵌），顶部工具条提供「让 AI 处理」「下载」——
- * 面板本身只读工作区文件（经 remote.workspaceFiles），修改一律交给会话里的
- * agent 完成：「让 AI 处理」就是用文件路径预填 prompt 开新会话。
+ * （文本分页、图片缩放、PDF 内嵌），顶部工具条提供「编辑」「让 AI 解释」「下载」——
+ * 面板通过 Remote 直连宿主执行项目操作；AI 只负责可选的解释与建议。
  * 编译见 tsconfig.client.json 与 scripts/build-client.mjs：产物是 lazy-CJS
  * factory，外部依赖 react 由页面基座模块表提供。
  */
 import * as React from 'react'
+import { callRemote, MATHMODEL_REMOTE, type MathModelGateway } from './remote.js'
 
 /** 客户端服务的最小结构面。字段名以官方客户端为准，缺一律按不可用降级。 */
 type SlotsService = {
@@ -60,7 +60,7 @@ type WorkspaceFilesGateway = {
   ) => Promise<{ matches?: Array<{ path?: unknown; name?: unknown; type?: unknown }>; truncated?: boolean }>
 }
 
-type RemoteService = { workspaceFiles?: WorkspaceFilesGateway }
+type RemoteService = MathModelGateway & { workspaceFiles?: WorkspaceFilesGateway }
 
 type UiWorkspaceService = {
   startSession: (workspaceId: string | undefined, options?: { prompt?: string; whenDraftExists?: string }) => unknown
@@ -93,6 +93,8 @@ type ProjectConfig = {
 }
 
 type RegistryEntry = { key?: string; label?: string; value?: unknown; unit?: string }
+type PanelIssue = { code: string; severity: string; file?: string; line?: number; message: string; hint: string }
+type PanelCheckResult = { issues: PanelIssue[]; summary: { errors: number; warnings: number; truncated: boolean } }
 
 type Stage = 'modeling' | 'coding' | 'writing' | 'verify'
 const STAGE_ORDER: Stage[] = ['modeling', 'coding', 'writing', 'verify']
@@ -150,6 +152,32 @@ function workspaceLabelOf(workspaces: WorkspacesService, sessionId: string, sess
   if (typeof location === 'string' && location.length > 0) return location
   if (typeof workspace?.name === 'string' && workspace.name.length > 0) return workspace.name
   return workspaceId
+}
+
+function projectDirOf(ctx: PanelContext): string | null {
+  const sessionId = currentSessionId(ctx.sessions)
+  return sessionId === null ? null : workspaceLabelOf(ctx.workspaces, sessionId, ctx.sessions)
+}
+
+function requireProjectDir(ctx: PanelContext): string {
+  const projectDir = projectDirOf(ctx)
+  if (projectDir === null) throw new Error('没有绑定工作区：请先把项目目录设为会话工作区')
+  return projectDir
+}
+
+function notifyChanged(): void {
+  window.dispatchEvent(new Event('mathmodel:changed'))
+}
+
+function notifyError(error: unknown): void {
+  const message = error instanceof Error ? error.message : String(error)
+  window.dispatchEvent(new CustomEvent('mathmodel:error', { detail: message }))
+}
+
+function runPanelTask(task: Promise<unknown>): void {
+  void task
+    .then(() => notifyChanged())
+    .catch((error: unknown) => notifyError(error))
 }
 
 /** gateway 错误一律降级为 null：面板是只读视图，缺什么显示什么。 */
@@ -485,25 +513,26 @@ function StageChip({ stage, passed, hint }: { stage: Stage; passed: boolean; hin
   )
 }
 
-function ActionButton({ label, primary, small, onClick }: { label: string; primary?: boolean; small?: boolean; onClick: () => void }) {
-  const [busy, setBusy] = React.useState(false)
+function ActionButton({ label, primary, small, busy, onClick }: { label: string; primary?: boolean; small?: boolean; busy?: boolean; onClick: () => void | Promise<void> }) {
+  const [internalBusy, setInternalBusy] = React.useState(false)
+  const disabled = busy === true || internalBusy
   return (
     <button
       type="button"
-      disabled={busy}
-      onClick={() => {
-        setBusy(true)
+      disabled={disabled}
+      onClick={async () => {
+        setInternalBusy(true)
         try {
-          onClick()
+          await onClick()
         } finally {
-          setBusy(false)
+          setInternalBusy(false)
         }
       }}
       style={{
         borderRadius: 8,
         padding: small ? '2px 8px' : '5px 12px',
         fontSize: small ? 11 : 12,
-        cursor: busy ? 'default' : 'pointer',
+        cursor: disabled ? 'default' : 'pointer',
         border: '1px solid rgba(127,127,127,0.45)',
         background: primary ? 'rgba(127,127,127,0.14)' : 'transparent',
         color: 'inherit',
@@ -530,9 +559,9 @@ function OverviewPanel({ model, api }: { model: PanelModel; api: PanelApi }) {
   if (model.kind === 'no-project') {
     return (
       <div style={{ padding: 24, fontSize: 13, opacity: 0.7 }}>
-        当前会话的工作区里没有 <code>.mma/project.json</code>。在会话里运行 <code>mma_init</code> 初始化项目后刷新本面板。
+        当前会话的工作区里没有 <code>.mma/project.json</code>。点击下方按钮直接在面板中初始化项目。
         <div style={{ marginTop: 16 }}>
-          <ActionButton label="在会话中初始化项目" primary onClick={api.startInit} />
+          <ActionButton label="初始化项目" primary onClick={api.startInit} />
         </div>
       </div>
     )
@@ -582,14 +611,14 @@ function OverviewPanel({ model, api }: { model: PanelModel; api: PanelApi }) {
           <span>论文 {model.paperBytes === null ? '缺' : `${Math.round(model.paperBytes / 100) / 10} KB`}</span>
         </div>
         <div style={{ marginTop: 10 }}>
-          <ActionButton label="在会话中运行 mma_check" primary onClick={api.startCheck} />
+          <ActionButton label="运行 mma_check" primary onClick={api.startCheck} />
         </div>
       </div>
 
       <div style={cardStyle}>
         <p style={titleStyle}>登记数值（results/registry.json）</p>
         {model.registryEntries.length === 0 ? (
-          <p style={mutedStyle}>还没有登记。用 mma_record 登记要写进论文的每个数值。</p>
+          <p style={mutedStyle}>还没有登记。点击「登记数值」把要写进论文的结果写入登记表。</p>
         ) : (
           <div style={{ maxHeight: 220, overflowY: 'auto' }}>
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
@@ -609,12 +638,18 @@ function OverviewPanel({ model, api }: { model: PanelModel; api: PanelApi }) {
             {model.registryEntries.length > 60 && <p style={mutedStyle}>仅显示前 60 条，共 {model.registryEntries.length} 条。</p>}
           </div>
         )}
+        <div style={{ marginTop: 10 }}>
+          <ActionButton label="登记数值" primary onClick={api.recordValue} />
+        </div>
       </div>
 
       <div style={cardStyle}>
         <p style={titleStyle}>翻译工作区</p>
         {model.translate === null ? (
-          <p style={mutedStyle}>未建立。用 mma_translate 指定源文与译文后，这里会显示工作区与术语表。</p>
+          <>
+            <p style={mutedStyle}>未建立。在面板中指定源文与译文即可。</p>
+            <ActionButton label="建立翻译工作区" primary onClick={api.setupTranslate} />
+          </>
         ) : (
           <>
             <div style={rowStyle}>
@@ -626,9 +661,10 @@ function OverviewPanel({ model, api }: { model: PanelModel; api: PanelApi }) {
             <div style={{ ...rowStyle, ...mutedStyle }}>
               <span>术语表 {model.glossaryCount} 条</span>
               <span>·</span>
-              <span>检查用 mma_check(scope=&quot;translate&quot;)</span>
+              <span>一致性检查由「运行 mma_check」完成</span>
             </div>
-            <div style={{ marginTop: 10 }}>
+            <div style={{ marginTop: 10, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <ActionButton label="添加术语" onClick={api.addTerm} />
               <ActionButton label="继续翻译" primary onClick={api.startTranslate} />
             </div>
           </>
@@ -638,7 +674,7 @@ function OverviewPanel({ model, api }: { model: PanelModel; api: PanelApi }) {
       <div style={cardStyle}>
         <p style={titleStyle}>文献库（library/papers.json）</p>
         {model.libraryTotal === 0 ? (
-          <p style={mutedStyle}>还没有登记文献。用 mma_library 登记正在读的每一篇。</p>
+          <p style={mutedStyle}>还没有登记文献。点击「登记文献」录入正在读的论文。</p>
         ) : (
           <>
             <div style={rowStyle}>
@@ -657,6 +693,9 @@ function OverviewPanel({ model, api }: { model: PanelModel; api: PanelApi }) {
             ))}
           </>
         )}
+        <div style={{ marginTop: 10 }}>
+          <ActionButton label="登记文献" primary onClick={api.addLibrary} />
+        </div>
       </div>
     </div>
   )
@@ -673,6 +712,11 @@ type ExplorerApi = {
   search: (query: string, signal?: AbortSignal) => Promise<{ groups: FileGroup[]; truncated: boolean } | null>
   readText: (path: string, offset: number, signal?: AbortSignal) => Promise<{ text: string; eof: boolean; lines: number; bytes: number | null } | null>
   readBinary: (path: string, maxBytes: number, signal?: AbortSignal) => Promise<{ data: Uint8Array; truncated: boolean } | null>
+  readWholeText: (path: string) => Promise<string | null>
+  writeText: (path: string, content: string) => Promise<void>
+  createFile: (path: string, content: string) => Promise<{ created: boolean }>
+  deleteFile: (path: string) => Promise<void>
+  renameFile: (from: string, to: string) => Promise<void>
   askAi: (path: string) => void
 }
 
@@ -783,7 +827,7 @@ function TextPager({ page, hasMore, loadingMore, onLoadMore, loadedLines, trunca
 }
 
 /** 单个标签页的预览体：按文件类型分派。只挂载当前激活的标签。 */
-function FileView({ api, path, onAskAi }: { api: ExplorerApi; path: string; onAskAi: (path: string) => void }) {
+function FileView({ api, path, onAskAi, onPathChanged }: { api: ExplorerApi; path: string; onAskAi: (path: string) => void; onPathChanged: (from: string, to: string) => void }) {
   const kind = kindOf(path)
   const [textPages, setTextPages] = React.useState<string[]>([])
   const [textEof, setTextEof] = React.useState(false)
@@ -792,6 +836,10 @@ function FileView({ api, path, onAskAi }: { api: ExplorerApi; path: string; onAs
   const [imageScale, setImageScale] = React.useState(1)
   const [binary, setBinary] = React.useState<{ url: string; truncated: boolean } | null>(null)
   const [failed, setFailed] = React.useState<string | null>(null)
+  const [editing, setEditing] = React.useState(false)
+  const [draft, setDraft] = React.useState('')
+  const [busy, setBusy] = React.useState(false)
+  const [reloadTick, setReloadTick] = React.useState(0)
 
   React.useEffect(() => {
     let alive = true
@@ -834,7 +882,7 @@ function FileView({ api, path, onAskAi }: { api: ExplorerApi; path: string; onAs
     return () => {
       alive = false
     }
-  }, [api, kind, path])
+  }, [api, kind, path, reloadTick])
 
   // 释放 blob URL。
   React.useEffect(
@@ -880,6 +928,67 @@ function FileView({ api, path, onAskAi }: { api: ExplorerApi; path: string; onAs
     })
   }, [api, path])
 
+  const startEdit = React.useCallback(async () => {
+    setBusy(true)
+    setFailed(null)
+    try {
+      const content = await api.readWholeText(path)
+      if (content === null) throw new Error('文件读取失败')
+      setDraft(content)
+      setEditing(true)
+    } catch (error) {
+      setFailed(error instanceof Error ? error.message : String(error))
+    } finally {
+      setBusy(false)
+    }
+  }, [api, path])
+
+  const saveEdit = React.useCallback(async () => {
+    setBusy(true)
+    setFailed(null)
+    try {
+      await api.writeText(path, draft)
+      setTextPages([draft])
+      setTextEof(true)
+      setTextBytes(new TextEncoder().encode(draft).byteLength)
+      setEditing(false)
+      setReloadTick((tick) => tick + 1)
+    } catch (error) {
+      setFailed(error instanceof Error ? error.message : String(error))
+    } finally {
+      setBusy(false)
+    }
+  }, [api, draft, path])
+
+  const renameCurrent = React.useCallback(async () => {
+    const to = window.prompt('新路径（相对工作区）', path)
+    if (to === null || to.trim().length === 0 || to === path) return
+    setBusy(true)
+    setFailed(null)
+    try {
+      await api.renameFile(path, to.trim())
+      onPathChanged(path, to.trim())
+    } catch (error) {
+      setFailed(error instanceof Error ? error.message : String(error))
+    } finally {
+      setBusy(false)
+    }
+  }, [api, onPathChanged, path])
+
+  const deleteCurrent = React.useCallback(async () => {
+    if (!window.confirm(`删除「${path}」？文件会移入 .mma/trash，可手动恢复。`)) return
+    setBusy(true)
+    setFailed(null)
+    try {
+      await api.deleteFile(path)
+      setFailed('文件已移入 .mma/trash')
+    } catch (error) {
+      setFailed(error instanceof Error ? error.message : String(error))
+    } finally {
+      setBusy(false)
+    }
+  }, [api, path])
+
   const toolbar: React.ReactNode[] = []
   toolbar.push(
     <span key="name" style={{ ...monoStyle, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -912,13 +1021,29 @@ function FileView({ api, path, onAskAi }: { api: ExplorerApi; path: string; onAs
       </span>,
     )
   }
+  if (kind === 'text' && !editing) toolbar.push(<ActionButton key="edit" label="编辑" small onClick={startEdit} busy={busy} />)
+  if (editing) {
+    toolbar.push(<ActionButton key="save" label="保存" primary small onClick={saveEdit} busy={busy} />)
+    toolbar.push(<ActionButton key="cancel" label="取消" small onClick={() => setEditing(false)} busy={busy} />)
+  }
+  toolbar.push(<ActionButton key="rename" label="重命名" small onClick={renameCurrent} busy={busy} />)
+  toolbar.push(<ActionButton key="delete" label="删除" small onClick={deleteCurrent} busy={busy} />)
   toolbar.push(<span key="spacer" style={{ flex: 1 }} />)
-  toolbar.push(<ActionButton key="ai" label="让 AI 处理" primary small onClick={() => onAskAi(path)} />)
+  toolbar.push(<ActionButton key="ai" label="让 AI 解释" small onClick={() => onAskAi(path)} />)
   toolbar.push(<ActionButton key="download" label="下载" small onClick={download} />)
 
   let body: React.ReactNode
   if (failed !== null) {
     body = <div style={{ padding: 24, fontSize: 13, opacity: 0.65 }}>{failed}</div>
+  } else if (editing) {
+    body = (
+      <textarea
+        value={draft}
+        onChange={(event) => setDraft(event.target.value)}
+        spellCheck={false}
+        style={{ flex: 1, width: '100%', boxSizing: 'border-box', resize: 'none', border: 0, outline: 0, padding: 16, background: 'transparent', color: 'inherit', fontSize: 12, lineHeight: 1.55, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}
+      />
+    )
   } else if (kind === 'image' && binary !== null) {
     body = (
       <div style={{ flex: 1, overflow: 'auto', display: 'flex', alignItems: 'flex-start', justifyContent: 'center', padding: 16 }}>
@@ -946,7 +1071,7 @@ function FileView({ api, path, onAskAi }: { api: ExplorerApi; path: string; onAs
   } else {
     body = (
       <div style={{ padding: 24, fontSize: 13, opacity: 0.65 }}>
-        该类型不支持内嵌预览。可以用「下载」保存，或「让 AI 处理」在会话里查看。
+        该类型不支持内嵌预览。可以用「下载」保存，或「让 AI 解释」获取建议。
       </div>
     )
   }
@@ -991,6 +1116,12 @@ function FileExplorer({ api, projectDirs, onAskAi }: { api: ExplorerApi; project
     }
   }, [api, refreshTick])
 
+  React.useEffect(() => {
+    const changed = () => setRefreshTick((tick) => tick + 1)
+    window.addEventListener('mathmodel:changed', changed)
+    return () => window.removeEventListener('mathmodel:changed', changed)
+  }, [])
+
   // 搜索防抖：300ms 后走宿主搜索（覆盖扫描根之外的文件）。
   React.useEffect(() => {
     if (query.trim().length === 0) {
@@ -1028,6 +1159,24 @@ function FileExplorer({ api, projectDirs, onAskAi }: { api: ExplorerApi; project
     })
   }, [])
 
+  const renamePath = React.useCallback((from: string, to: string) => {
+    setTabs((tabsNow) => tabsNow.map((item) => item === from ? to : item))
+    setActive((activeNow) => activeNow === from ? to : activeNow)
+  }, [])
+
+  const createFile = React.useCallback(async () => {
+    const path = window.prompt('新文件路径（相对工作区）', 'paper/notes.md')
+    if (path === null || path.trim().length === 0) return
+    const content = window.prompt('文件内容（可留空）', '') ?? ''
+    try {
+      const result = await api.createFile(path.trim(), content)
+      if (!result.created) throw new Error('文件已存在，未覆盖')
+      openFile(path.trim())
+    } catch (error) {
+      window.dispatchEvent(new CustomEvent('mathmodel:error', { detail: error instanceof Error ? error.message : String(error) }))
+    }
+  }, [api, openFile])
+
   const rootDirs = React.useMemo(() => Object.values(projectDirs ?? {}).join('、'), [projectDirs])
 
   const sidebar = (
@@ -1049,13 +1198,13 @@ function FileExplorer({ api, projectDirs, onAskAi }: { api: ExplorerApi; project
             outline: 'none',
           }}
         />
-        <div style={{ ...mutedStyle, marginTop: 6, display: 'flex', justifyContent: 'space-between' }}>
+        <div style={{ ...mutedStyle, marginTop: 6, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <span>{sessionId === null ? '未绑定会话' : `已连接会话 ${sessionId.slice(0, 8)}`}</span>
-          <span
-            onClick={() => setRefreshTick((tick) => tick + 1)}
-            style={{ cursor: 'pointer' }}
-          >
-            {searching ? '搜索中…' : '刷新'}
+          <span style={{ display: 'inline-flex', gap: 8, alignItems: 'center' }}>
+            <ActionButton label="新建" small onClick={createFile} />
+            <span onClick={() => setRefreshTick((tick) => tick + 1)} style={{ cursor: 'pointer' }}>
+              {searching ? '搜索中…' : '刷新'}
+            </span>
           </span>
         </div>
       </div>
@@ -1125,12 +1274,12 @@ function FileExplorer({ api, projectDirs, onAskAi }: { api: ExplorerApi; project
           </div>
         )}
         {active !== null ? (
-          <FileView key={active} api={api} path={active} onAskAi={onAskAi} />
+          <FileView key={active} api={api} path={active} onAskAi={onAskAi} onPathChanged={renamePath} />
         ) : (
           <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 13, opacity: 0.55, textAlign: 'center', padding: 20 }}>
-            在左侧选择文件预览；图表与论文可以直接看，
+            在左侧选择文件预览；文本可直接编辑、新建、重命名或删除，
             <br />
-            「让 AI 处理」会把文件交给会话里的 agent 动手修改。
+            「让 AI 解释」只是可选的辅助入口。
           </div>
         )}
       </div>
@@ -1329,7 +1478,7 @@ function PipelinePanel({ model, api }: { model: PipelineModel; api: PanelApi }) 
       <div style={{ padding: 24, fontSize: 13, opacity: 0.7 }}>
         当前会话的工作区里没有 <code>.mma/project.json</code>。先初始化项目再启动流水线。
         <div style={{ marginTop: 16 }}>
-          <ActionButton label="在会话中初始化项目" primary onClick={api.startInit} />
+          <ActionButton label="初始化项目" primary onClick={api.startInit} />
         </div>
       </div>
     )
@@ -1352,7 +1501,7 @@ function PipelinePanel({ model, api }: { model: PipelineModel; api: PanelApi }) 
           <p style={{ margin: '0 0 10px', fontSize: 12, opacity: 0.75 }}>
             启动后按步骤推进，关键处停下来等你拍板；审批与审稿轮次会记录在项目里。
           </p>
-          <ActionButton label="在会话中启动工作流" primary onClick={api.startWorkflow} />
+          <ActionButton label="启动工作流" primary onClick={api.startWorkflow} />
         </div>
       )}
 
@@ -1363,11 +1512,11 @@ function PipelinePanel({ model, api }: { model: PipelineModel; api: PanelApi }) 
             <p style={{ margin: '0 0 8px', fontSize: 12 }}>上次修改意见：{awaiting.comment}</p>
           )}
           <p style={{ margin: '0 0 10px', fontSize: 12, opacity: 0.75 }}>
-            产物已齐备。确认通过就继续下一步；要改就把意见交给 agent 记录并逐条修改。
+            产物已齐备。确认通过就继续下一步；要改就填写修改意见，面板会记录并重新等待确认。
           </p>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <ActionButton label="确认继续" primary onClick={() => api.approveGate(awaiting.title)} />
-            <ActionButton label="提交修改意见" onClick={() => api.reviseGate(awaiting.title)} />
+            <ActionButton label="确认继续" primary onClick={() => api.approveGate(awaiting.step)} />
+            <ActionButton label="提交修改意见" onClick={() => api.reviseGate(awaiting.step)} />
           </div>
         </div>
       )}
@@ -1389,7 +1538,7 @@ function PipelinePanel({ model, api }: { model: PipelineModel; api: PanelApi }) 
           </div>
         ))}
         <div style={{ marginTop: 10 }}>
-          <ActionButton label="在会话中查看精确进度" small onClick={api.startCheck} />
+          <ActionButton label="查看精确进度" small onClick={api.startCheck} />
         </div>
       </div>
 
@@ -1503,7 +1652,7 @@ function FigureCard({ item, api, onOpen, onAskAi, onReplan }: {
         <span style={{ ...monoStyle, fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={item.path}>{basename(item.path)}</span>
         <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
           {item.kind === 'image' && <ActionButton label="换画法" primary small onClick={() => onReplan(item.path)} />}
-          <ActionButton label="让 AI 处理" small onClick={() => onAskAi(item.path)} />
+          <ActionButton label="让 AI 解释" small onClick={() => onAskAi(item.path)} />
         </div>
       </div>
     </div>
@@ -1556,7 +1705,7 @@ function FiguresPanel({ explorer, load, onAskAi, onReplan }: {
           {others.map((item) => (
             <div key={item.path} style={{ ...rowStyle, fontSize: 12 }}>
               <span style={monoStyle}>{item.path}</span>
-              <ActionButton label="让 AI 处理" small onClick={() => onAskAi(item.path)} />
+              <ActionButton label="让 AI 解释" small onClick={() => onAskAi(item.path)} />
             </div>
           ))}
         </div>
@@ -1595,10 +1744,14 @@ type PanelApi = {
   explorer: ExplorerApi
   startInit: () => void
   startCheck: () => void
+  recordValue: () => void
+  addTerm: () => void
+  addLibrary: () => void
+  setupTranslate: () => void
   startTranslate: () => void
   startWorkflow: () => void
-  approveGate: (title: string) => void
-  reviseGate: (title: string) => void
+  approveGate: (step: string) => void
+  reviseGate: (step: string) => void
   startReview: () => void
   replanFigure: (path: string) => void
 }
@@ -1618,6 +1771,8 @@ function MathModelPanel(props: { api: PanelApi }) {
   const [model, setModel] = React.useState<PanelModel | null>(null)
   const [pipeline, setPipeline] = React.useState<PipelineModel | null>(null)
   const [error, setError] = React.useState<string | null>(null)
+  const [notice, setNotice] = React.useState<string | null>(null)
+  const [checkResult, setCheckResult] = React.useState<PanelCheckResult | null>(null)
   const sessionId = React.useMemo(() => props.api.explorer.session(), [props.api])
   const projectDirs = model?.kind === 'ok' ? model.project.dirs : undefined
 
@@ -1644,6 +1799,32 @@ function MathModelPanel(props: { api: PanelApi }) {
   React.useEffect(() => {
     reloadOverview()
   }, [reloadOverview])
+
+  React.useEffect(() => {
+    const changed = () => {
+      reloadOverview()
+      if (view === 'pipeline') reloadPipeline()
+    }
+    const failed = (event: Event) => {
+      setError((event as CustomEvent<string>).detail)
+      setNotice(null)
+    }
+    const message = (event: Event) => {
+      setNotice((event as CustomEvent<string>).detail)
+      setError(null)
+    }
+    const checked = (event: Event) => setCheckResult((event as CustomEvent<PanelCheckResult>).detail)
+    window.addEventListener('mathmodel:changed', changed)
+    window.addEventListener('mathmodel:error', failed)
+    window.addEventListener('mathmodel:notice', message)
+    window.addEventListener('mathmodel:check', checked)
+    return () => {
+      window.removeEventListener('mathmodel:changed', changed)
+      window.removeEventListener('mathmodel:error', failed)
+      window.removeEventListener('mathmodel:notice', message)
+      window.removeEventListener('mathmodel:check', checked)
+    }
+  }, [reloadOverview, reloadPipeline, view])
 
   React.useEffect(() => {
     if (view === 'pipeline') reloadPipeline()
@@ -1698,9 +1879,7 @@ function MathModelPanel(props: { api: PanelApi }) {
   )
 
   let body: React.ReactNode
-  if (error !== null) {
-    body = <div style={{ padding: 24, fontSize: 13, color: '#c25e5e' }}>面板加载失败：{error}</div>
-  } else if (view === 'files') {
+  if (view === 'files') {
     body = <FileExplorer api={props.api.explorer} projectDirs={projectDirs} onAskAi={props.api.explorer.askAi} />
   } else if (view === 'figures') {
     body = (
@@ -1722,6 +1901,26 @@ function MathModelPanel(props: { api: PanelApi }) {
   return (
     <div style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
       {header}
+      {error !== null && <div style={{ padding: '6px 14px', fontSize: 12, color: '#c25e5e', borderBottom: '1px solid rgba(127,127,127,0.25)' }}>{error}</div>}
+      {notice !== null && <div style={{ padding: '6px 14px', fontSize: 12, color: '#2e9e5b', borderBottom: '1px solid rgba(127,127,127,0.25)' }}>{notice}</div>}
+      {checkResult !== null && (
+        <div style={{ padding: '10px 14px', maxHeight: 240, overflowY: 'auto', borderBottom: '1px solid rgba(127,127,127,0.25)', fontSize: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+            <strong>检查结果</strong>
+            <span style={mutedStyle}>{checkResult.summary.errors} 错误 · {checkResult.summary.warnings} 警告</span>
+            <span style={{ flex: 1 }} />
+            <ActionButton label="关闭" small onClick={() => setCheckResult(null)} />
+          </div>
+          {checkResult.issues.length === 0 ? <div style={mutedStyle}>没有发现问题。</div> : checkResult.issues.map((issue, index) => (
+            <div key={`${issue.code}-${index}`} style={{ padding: '4px 0', borderTop: '1px solid rgba(127,127,127,0.12)' }}>
+              <span style={{ color: issue.severity === 'error' ? '#c25e5e' : '#d4a017', fontWeight: 600 }}>{issue.severity === 'error' ? '错误' : '警告'} {issue.code}</span>
+              {issue.file !== undefined && <span style={{ ...monoStyle, opacity: 0.65 }}> · {issue.file}{issue.line === undefined ? '' : `:${issue.line}`}</span>}
+              <div>{issue.message}</div>
+              <div style={mutedStyle}>{issue.hint}</div>
+            </div>
+          ))}
+        </div>
+      )}
       {body}
       {view === 'files' && sessionId === null && (
         <div style={{ padding: '6px 14px', ...mutedStyle, borderTop: '1px solid rgba(127,127,127,0.25)' }}>
@@ -1735,7 +1934,17 @@ function MathModelPanel(props: { api: PanelApi }) {
 /** 客户端插件入口：slot 系统按模块 inject 注入服务，与宿主半侧的 apply 同构。 */
 export const inject = ['slots', 'sessions', 'workspaces', 'remote', 'remote.workspaceFiles', 'uiWorkspace']
 
-export function* apply(ctx: PanelContext): Generator<unknown, void, unknown> {
+export async function apply(ctx: PanelContext): Promise<() => Promise<void>> {
+  let unmountRemote: (() => Promise<void>) | undefined
+  if (typeof ctx.remote.$mount === 'function') {
+    try {
+      unmountRemote = await ctx.remote.$mount(MATHMODEL_REMOTE)
+    } catch (error) {
+      console.warn('mathmodel: Remote 挂载失败，面板直连不可用', error)
+    }
+  }
+
+  const call = <T,>(method: string, args: unknown[]): Promise<T> => callRemote<T>(ctx.remote, method, args)
   const explorer: ExplorerApi = {
     gateway: ctx.remote.workspaceFiles,
     session: () => currentSessionId(ctx.sessions),
@@ -1770,14 +1979,40 @@ export function* apply(ctx: PanelContext): Generator<unknown, void, unknown> {
       if (sessionId === null || gateway === undefined) return null
       return readBytesWhole(gateway, sessionId, path, maxBytes, signal)
     },
+    readWholeText: async (path: string) => {
+      const projectDir = requireProjectDir(ctx)
+      const result = await callRemote<{ content: string }>(ctx.remote, 'readText', [projectDir, path])
+      return result.content
+    },
+    writeText: async (path: string, content: string) => {
+      const projectDir = requireProjectDir(ctx)
+      await callRemote(ctx.remote, 'writeText', [projectDir, path, content])
+      notifyChanged()
+    },
+    createFile: async (path: string, content: string) => {
+      const projectDir = requireProjectDir(ctx)
+      const result = await callRemote<{ created: boolean }>(ctx.remote, 'createFile', [projectDir, path, content])
+      notifyChanged()
+      return result
+    },
+    deleteFile: async (path: string) => {
+      const projectDir = requireProjectDir(ctx)
+      await callRemote(ctx.remote, 'deleteFile', [projectDir, path])
+      notifyChanged()
+    },
+    renameFile: async (from: string, to: string) => {
+      const projectDir = requireProjectDir(ctx)
+      await callRemote(ctx.remote, 'renameFile', [projectDir, from, to])
+      notifyChanged()
+    },
     askAi: (path: string) => {
       const kind = kindOf(path)
       const task =
         kind === 'image'
-          ? `这是一张图（${path}）。请查看它：如果是数据图，核对数据来源与坐标轴/图例规范，指出问题并直接修正产生它的代码后重新生成。`
+          ? `请解释这张图（${path}）的表达与可能问题，只给建议，不要修改文件。`
           : kind === 'pdf'
-            ? `这是 ${path}。请查看内容，判断它在当前项目里的作用，直接动手完善它或指出问题。`
-            : `请查看工作区文件「${path}」：根据内容判断下一步（论文写作、图表修正、数据核对、结果登记），直接动手修改或汇报问题；改完用 mma_check 检查。`
+            ? `请总结 ${path} 的内容与在当前项目里的作用，只给解释，不要修改文件。`
+            : `请解释工作区文件「${path}」的内容、作用与可改进点，只给建议，不要修改文件。`
       ctx.uiWorkspace.startSession(undefined, { prompt: task, whenDraftExists: 'append' })
     },
   }
@@ -1803,71 +2038,173 @@ export function* apply(ctx: PanelContext): Generator<unknown, void, unknown> {
     },
     explorer,
     startInit: () => {
-      ctx.uiWorkspace.startSession(undefined, {
-        prompt: '在这个工作区里调用 mma_init 初始化数学建模/论文项目：询问我 kind（竞赛或科研论文）、标题、语言与排版引擎，然后完成初始化。',
-        whenDraftExists: 'append',
-      })
+      try {
+        const projectDir = requireProjectDir(ctx)
+        const title = window.prompt('项目标题', '未命名项目')
+        if (title === null || title.trim().length === 0) return
+        const kind = window.prompt('项目类型：contest=数学建模竞赛，paper=科研论文', 'contest') === 'paper' ? 'paper' : 'contest'
+        const language = window.prompt('论文语言：zh=中文，en=英文', 'zh') === 'en' ? 'en' : 'zh'
+        const engine = window.prompt('排版引擎：typst、latex、markdown', 'typst') ?? 'typst'
+        runPanelTask(call('init', [projectDir, { kind, title: title.trim(), language, engine }]))
+      } catch (error) {
+        notifyError(error)
+      }
     },
     startCheck: () => {
-      ctx.uiWorkspace.startSession(undefined, {
-        prompt: '对当前数模/论文项目运行 mma_check，先修复所有 error，再处理 warn，最后汇报改了什么。',
-        whenDraftExists: 'append',
-      })
+      try {
+        const projectDir = requireProjectDir(ctx)
+        runPanelTask(call<PanelCheckResult>('check', [projectDir, 'all']).then((result) => {
+          const errors = result.issues.filter((issue) => issue.severity === 'error').length
+          const warnings = result.issues.length - errors
+          window.dispatchEvent(new CustomEvent('mathmodel:check', { detail: result }))
+          window.dispatchEvent(new CustomEvent('mathmodel:notice', { detail: `检查完成：${errors} 个错误，${warnings} 个警告` }))
+        }))
+      } catch (error) {
+        notifyError(error)
+      }
+    },
+    recordValue: () => {
+      try {
+        const projectDir = requireProjectDir(ctx)
+        const key = window.prompt('数值键（小写，如 p1.rmse）', 'p1.result')
+        if (key === null || key.trim().length === 0) return
+        const label = window.prompt('数值名称', '关键结果')
+        if (label === null || label.trim().length === 0) return
+        const raw = window.prompt('数值', '0')
+        if (raw === null || raw.trim().length === 0) return
+        const source = window.prompt('来源脚本（相对项目根）', 'code/main.py')
+        if (source === null || source.trim().length === 0) return
+        const value = Number(raw)
+        runPanelTask(call('record', [projectDir, [{ key: key.trim(), label: label.trim(), value: Number.isFinite(value) ? value : raw, source: source.trim() }]]))
+      } catch (error) {
+        notifyError(error)
+      }
+    },
+    addTerm: () => {
+      try {
+        const projectDir = requireProjectDir(ctx)
+        const term = window.prompt('源文术语')
+        if (term === null || term.trim().length === 0) return
+        const translation = window.prompt('规定译法')
+        if (translation === null || translation.trim().length === 0) return
+        runPanelTask(call('glossary', [projectDir, [{ term: term.trim(), translation: translation.trim() }]]))
+      } catch (error) {
+        notifyError(error)
+      }
+    },
+    addLibrary: () => {
+      try {
+        const projectDir = requireProjectDir(ctx)
+        const key = window.prompt('文献键（如 smith2024deep）')
+        if (key === null || key.trim().length === 0) return
+        const title = window.prompt('文献标题')
+        if (title === null || title.trim().length === 0) return
+        const authors = window.prompt('作者（逗号分隔）', 'Smith')
+        if (authors === null || authors.trim().length === 0) return
+        const year = Number(window.prompt('年份', String(new Date().getFullYear())))
+        const file = window.prompt('文献文件路径（可留空）', '')
+        runPanelTask(call('library', [projectDir, [{
+          key: key.trim(),
+          title: title.trim(),
+          authors: authors.split(/[,，]/).map((item) => item.trim()).filter(Boolean),
+          year,
+          ...(file !== null && file.trim().length > 0 ? { file: file.trim() } : {}),
+        }]]))
+      } catch (error) {
+        notifyError(error)
+      }
+    },
+    setupTranslate: () => {
+      try {
+        const projectDir = requireProjectDir(ctx)
+        const source = window.prompt('源文路径（文件或目录）', 'paper/source.md')
+        if (source === null || source.trim().length === 0) return
+        const target = window.prompt('译文路径（文件或目录）', 'paper/target.md')
+        if (target === null || target.trim().length === 0) return
+        const targetLang = window.prompt('译文语言：zh=中文，en=英文', 'zh') === 'en' ? 'en' : 'zh'
+        const engine = window.prompt('排版引擎：typst、latex、markdown', 'markdown') ?? 'markdown'
+        runPanelTask(call('translateWorkspace', [projectDir, { source: source.trim(), target: target.trim(), targetLang, engine }]))
+      } catch (error) {
+        notifyError(error)
+      }
     },
     startTranslate: () => {
-      ctx.uiWorkspace.startSession(undefined, {
-        prompt:
-          '继续翻译工作区：先调用 mma_translate 查看进度与下一个未译章节的段落计划，按计划继续翻译，' +
-          '译完一批用 mma_check(scope="translate") 检查并修复。',
-        whenDraftExists: 'append',
-      })
+      try {
+        const projectDir = requireProjectDir(ctx)
+        window.dispatchEvent(new CustomEvent('mathmodel:notice', { detail: '正在调用宿主当前模型翻译下一节…' }))
+        runPanelTask(call<{ done: boolean; written: string | null }>('translateContinue', [projectDir]).then((result) => {
+          window.dispatchEvent(new CustomEvent('mathmodel:notice', { detail: result.done ? '全部章节已翻译' : `已写回 ${result.written}` }))
+        }))
+      } catch (error) {
+        notifyError(error)
+      }
     },
     startWorkflow: () => {
-      ctx.uiWorkspace.startSession(undefined, {
-        prompt:
-          '调用 mma_workflow(action="start") 为当前项目启动工作流（竞赛项目用 contest 模板，科研项目用 research 模板），' +
-          '然后汇报步骤时间线与第一步要做什么。',
-        whenDraftExists: 'append',
-      })
+      try {
+        const projectDir = requireProjectDir(ctx)
+        runPanelTask(call('workflowStart', [projectDir, '']))
+      } catch (error) {
+        notifyError(error)
+      }
     },
-    approveGate: (title: string) => {
-      ctx.uiWorkspace.startSession(undefined, {
-        prompt: `我确认通过「${title}」这一步。请调用 mma_workflow(action="approve", decision="approve") 记录，然后继续下一步。`,
-        whenDraftExists: 'append',
-      })
+    approveGate: (step: string) => {
+      try {
+        const projectDir = requireProjectDir(ctx)
+        runPanelTask(call('workflowApprove', [projectDir, step, 'approve', '']))
+      } catch (error) {
+        notifyError(error)
+      }
     },
-    reviseGate: (title: string) => {
-      ctx.uiWorkspace.startSession(undefined, {
-        prompt:
-          `我对「${title}」这一步有修改意见。请先问我具体意见，再调用 mma_workflow(action="approve", decision="revise", comment=我的原话) 记录，` +
-          '然后逐条修改；改完产物齐备会再次停在审批门等我确认。',
-        whenDraftExists: 'append',
-      })
+    reviseGate: (step: string) => {
+      try {
+        const projectDir = requireProjectDir(ctx)
+        const comment = window.prompt('请输入修改意见')
+        if (comment === null || comment.trim().length === 0) return
+        runPanelTask(call('workflowApprove', [projectDir, step, 'revise', comment.trim()]))
+      } catch (error) {
+        notifyError(error)
+      }
     },
     startReview: () => {
-      ctx.uiWorkspace.startSession(undefined, {
-        prompt:
-          '发起下一轮对抗审稿：先取 mma_guide(topic="review") 的 rubric，提示我在宿主里切换到与执行者不同的模型担任评审者，' +
-          '逐维度打分并列问题，然后用 mma_review(action="record") 登记；评分未达标就切回执行者按 issues 逐条修改后再审。',
-        whenDraftExists: 'append',
-      })
+      try {
+        const projectDir = requireProjectDir(ctx)
+        runPanelTask(call<{ rounds: Array<{ round: number }> }>('reviewStatus', [projectDir]).then(async (status) => {
+          const round = status.rounds.reduce((max, item) => Math.max(max, item.round), 0) + 1
+          const executor = window.prompt('执行者模型名（写论文/跑实验的模型）', 'deepseek-chat')
+          if (executor === null || executor.trim().length === 0) return
+          window.dispatchEvent(new CustomEvent('mathmodel:notice', { detail: `正在调用宿主当前模型进行第 ${round} 轮审稿…` }))
+          const result = await call<{ passed: boolean; round: { score: number } }>('reviewRun', [projectDir, round, executor.trim()])
+          window.dispatchEvent(new CustomEvent('mathmodel:notice', { detail: `第 ${round} 轮审稿完成：${result.round.score} 分${result.passed ? '，已达标' : '，未达标'}` }))
+        }))
+      } catch (error) {
+        notifyError(error)
+      }
     },
     replanFigure: (path: string) => {
-      ctx.uiWorkspace.startSession(undefined, {
-        prompt:
-          `这是论文里的图「${path}」。请先查看它和产生它的绘图代码：` +
-          '1) 指出当前画法哪里不够（图表类型、配色、坐标轴、图例、信息密度）；' +
-          '2) 给出更合适的画法并说明理由；' +
-          '3) 等我确认后再修改代码重新生成，替换后运行 mma_check。未经我确认不要直接改图。',
-        whenDraftExists: 'append',
-      })
+      try {
+        const projectDir = requireProjectDir(ctx)
+        const instruction = window.prompt('重绘要求（图表类型、配色、坐标轴、图例等）', '保留数据含义，改为更清晰的学术图表')
+        if (instruction === null || instruction.trim().length === 0) return
+        window.dispatchEvent(new CustomEvent('mathmodel:notice', { detail: '正在调用宿主当前模型重绘图表…' }))
+        runPanelTask(call('figureReplan', [projectDir, path, instruction.trim()]).then(() => {
+          window.dispatchEvent(new CustomEvent('mathmodel:notice', { detail: `图表已重绘：${path}` }))
+        }))
+      } catch (error) {
+        notifyError(error)
+      }
     },
   }
 
-  yield ctx.slots.inject('main', () =>
+  const disposers: Array<() => unknown> = []
+  disposers.push(ctx.slots.inject('main', () =>
     ctx.slots.register({ name: 'main', key: PANEL_ID, inject: () => ({ api }) }, MathModelPanel as React.ComponentType<unknown>),
-  )
-  yield ctx.slots.inject('sidebar.panellist', () =>
+  ) as unknown as () => unknown)
+  disposers.push(ctx.slots.inject('sidebar.panellist', () =>
     ctx.slots.register({ name: 'sidebar.panellist', id: PANEL_ID, order: PANEL_ORDER, label: '数模论文' }, PanelIcon as React.ComponentType<unknown>),
-  )
+  ) as unknown as () => unknown)
+
+  return async () => {
+    for (const dispose of disposers.reverse()) await dispose()
+    await unmountRemote?.()
+  }
 }

@@ -1,3 +1,4 @@
+import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { Context } from '@deepseek-ai/cordis'
 import { Config } from './config.js'
 import { defaultGuidesDir } from './guides.js'
@@ -10,6 +11,7 @@ import { glossaryTool } from './tools/glossary.js'
 import { libraryTool } from './tools/library.js'
 import { workflowTool } from './tools/workflow.js'
 import { reviewTool } from './tools/review.js'
+import { MathModelRemote } from './remote/index.js'
 import type { ToolOptions } from './tools/shared.js'
 
 export const name = 'mathmodel'
@@ -28,13 +30,17 @@ export function apply(ctx: Context, config: Config) {
     maxReviewRounds: config.maxReviewRounds,
     reviewPassScore: config.reviewPassScore,
   }
-  ctx.tools.register(initTool(options))
-  ctx.tools.register(guideTool(defaultGuidesDir()))
-  ctx.tools.register(recordTool())
-  ctx.tools.register(checkTool(options))
-  ctx.tools.register(translateTool())
-  ctx.tools.register(glossaryTool())
-  ctx.tools.register(libraryTool())
-  ctx.tools.register(workflowTool(options))
-  ctx.tools.register(reviewTool(options))
+  const tools: ToolDefinition[] = [
+    initTool(options),
+    guideTool(defaultGuidesDir()),
+    recordTool(),
+    checkTool(options),
+    translateTool(),
+    glossaryTool(),
+    libraryTool(),
+    workflowTool(options),
+    reviewTool(options),
+  ]
+  for (const tool of tools) ctx.tools.register(tool)
+  ctx.plugin(MathModelRemote, { tools: Object.fromEntries(tools.map((tool) => [tool.name, tool])), options, guidesDir: defaultGuidesDir() })
 }

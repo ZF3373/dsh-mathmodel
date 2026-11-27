@@ -1,0 +1,84 @@
+import { z } from 'zod'
+import type { InvocationDescriptor, InvocationParameterDescriptor, TypertCodec, TypertRemoteContribution } from '@deepseek-ai/dsh-typert-protocol'
+
+const PACKAGE = 'dsh-mathmodel'
+const NAMESPACE = 'mathmodel'
+
+function codec(typeSymbol: string, schema: z.ZodType, jsonSchema: Record<string, unknown> = {}): TypertCodec {
+  return { mode: 'strict', typeSymbol, create: () => schema, jsonSchema }
+}
+
+function parameter(name: string, schema: z.ZodType, jsonSchema: Record<string, unknown> = {}): InvocationParameterDescriptor {
+  const value = codec(`${PACKAGE}#${name}`, schema, jsonSchema)
+  return { name, wire: name, source: 'json', codec: value }
+}
+
+function endpoint(method: string, parameters: InvocationParameterDescriptor[]): InvocationDescriptor {
+  return {
+    id: `${PACKAGE}#${NAMESPACE}/${method}`,
+    service: NAMESPACE,
+    namespace: NAMESPACE,
+    method,
+    invocation: { kind: 'direct' },
+    parameters,
+    cancellation: { parameter: 'signal' },
+    result: codec(`${PACKAGE}#${method}:result`, z.unknown()),
+  }
+}
+
+const projectDir = () => parameter('projectDir', z.string(), { type: 'string' })
+const input = () => parameter('input', z.record(z.string(), z.unknown()), { type: 'object' })
+const entries = () => parameter('entries', z.array(z.unknown()), { type: 'array', items: {} })
+const text = (name: string) => parameter(name, z.string(), { type: 'string' })
+const integer = (name: string) => parameter(name, z.number().int(), { type: 'integer' })
+
+export const MATHMODEL_REMOTE: TypertRemoteContribution = {
+  package: PACKAGE,
+  descriptors: [
+    endpoint('init', [projectDir(), input()]),
+    endpoint('guide', [text('topic')]),
+    endpoint('record', [projectDir(), entries()]),
+    endpoint('check', [projectDir(), text('scope')]),
+    endpoint('translateWorkspace', [projectDir(), input()]),
+    endpoint('glossary', [projectDir(), entries()]),
+    endpoint('library', [projectDir(), entries()]),
+    endpoint('workflowStart', [projectDir(), text('template')]),
+    endpoint('workflowStatus', [projectDir()]),
+    endpoint('workflowApprove', [projectDir(), text('step'), text('decision'), text('comment')]),
+    endpoint('reviewStatus', [projectDir()]),
+    endpoint('reviewRecord', [projectDir(), input()]),
+    endpoint('translateContinue', [projectDir()]),
+    endpoint('reviewRun', [projectDir(), integer('round'), text('executor')]),
+    endpoint('figureReplan', [projectDir(), text('path'), text('instruction')]),
+    endpoint('readText', [projectDir(), text('path')]),
+    endpoint('writeText', [projectDir(), text('path'), text('content')]),
+    endpoint('createFile', [projectDir(), text('path'), text('content')]),
+    endpoint('deleteFile', [projectDir(), text('path')]),
+    endpoint('renameFile', [projectDir(), text('from'), text('to')]),
+  ],
+}
+
+export type RemoteResult<T> = { ok: true; value: T } | { ok: false; error: { code: string; message: string } }
+
+export class RemoteCallError extends Error {
+  constructor(readonly code: string, message: string) {
+    super(message)
+    this.name = 'RemoteCallError'
+  }
+}
+
+type RemoteNamespace = Record<string, (...args: unknown[]) => Promise<RemoteResult<unknown>>>
+
+export type MathModelGateway = {
+  $mount?: (contribution: TypertRemoteContribution) => Promise<() => Promise<void>>
+  mathmodel?: RemoteNamespace
+}
+
+export async function callRemote<T>(gateway: MathModelGateway, method: string, args: unknown[], signal?: AbortSignal): Promise<T> {
+  const call = gateway.mathmodel?.[method]
+  if (call === undefined) throw new RemoteCallError('mathmodel/unavailable', '面板直连不可用：请重启 dsh 后重试')
+  const result = await call(...args, signal ?? new AbortController().signal)
+  if (!result.ok) throw new RemoteCallError(result.error.code, result.error.message)
+  return result.value as T
+}
+

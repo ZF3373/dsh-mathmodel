@@ -9,9 +9,11 @@ import { fileURLToPath } from 'node:url'
 test('client bundle 符合 lazy-CJS factory 格式，外部依赖只在基座模块表内', () => {
   const bundle = readFileSync(new URL('../../lib/client.js', import.meta.url), 'utf8')
   assert.ok(bundle.includes('window.__ModuleLoader__.load({id:`dsh-mathmodel`,factory:require=>{'), 'factory 头部格式不符')
-  assert.ok(bundle.trimEnd().endsWith('return module.exports}});'), 'factory 尾部格式不符')
+  assert.ok(bundle.trimEnd().endsWith('return __panel\n});'), 'factory 尾部格式不符')
   assert.ok(bundle.includes('exports.apply'), '缺 exports.apply')
   assert.ok(bundle.includes('exports.inject'), '缺 exports.inject')
+  assert.ok(bundle.includes('$mount'), '面板必须挂载 Remote contribution')
+  assert.ok(bundle.includes("endpoint('init'"), 'bundle 缺 Remote descriptor')
   // 客户端半侧必须自包含：require 只允许页面基座模块表的键（见 dsh-web-frontend 的 qJ()）。
   const requires = [...bundle.matchAll(/require\("([^"]+)"\)/g)].map((match) => match[1])
   const BASELINE = ['react', 'react/jsx-runtime', 'react-dom', 'react-dom/client', '@deepseek-ai/cordis', 'zod', '@tanstack/react-virtual', '@deepseek-ai/dsh-client-store', '@deepseek-ai/dsh-client-ui-slots', '@deepseek-ai/dsh-client-ui-primitives', '@deepseek-ai/dsh-client-ui-dockkit']
@@ -19,6 +21,7 @@ test('client bundle 符合 lazy-CJS factory 格式，外部依赖只在基座模
     assert.ok(BASELINE.includes(specifier), `require("${specifier}") 不在基座模块表，需声明 dsh.client.external 或改用基座依赖`)
   }
   assert.ok(requires.includes('react'), '面板组件需要 react')
+  assert.ok(requires.includes('zod'), 'Remote descriptor 需要 zod')
 })
 
 test('package.json 声明 dsh.client 与 ./client 导出，files 携带预构建产物', () => {

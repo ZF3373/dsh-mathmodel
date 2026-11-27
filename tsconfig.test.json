@@ -8,5 +8,5 @@
     "sourceMap": false,
     "noEmitOnError": false
   },
-  "include": ["src", "test"]
+  "include": ["src", "test", "client/remote.ts"]
 }
