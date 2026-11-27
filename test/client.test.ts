@@ -267,3 +267,33 @@ test('客户端半侧按右栏契约注册：tab 类型、正文、侧栏入口�
 
   await dispose()
 })
+
+/**
+ * 赛道切分：竞赛与科研是两条不同的产物链，面板必须给出不同的视图集合。
+ * 这几条断言防的是「又退化成两边一样」——那样加切换器等于白加。
+ */
+test('赛道决定视图集合：竞赛四页、科研六页，交集顺序稳定', async () => {
+  const { VIEWS_BY_TRACK, trackOfKind, kindOfTrack, viewsForTrack } = await import('../client/panel.js')
+  const contest = viewsForTrack('contest')
+  const research = viewsForTrack('research')
+  assert.deepEqual(contest, ['files', 'pipeline', 'figures', 'overview'])
+  assert.deepEqual(research, ['files', 'pipeline', 'research', 'lab', 'figures', 'overview'])
+  // 竞赛侧不该出现只有科研工具链支撑的两页。
+  assert.ok(!contest.includes('research'), '竞赛视图不该含「研究」页')
+  assert.ok(!contest.includes('lab'), '竞赛视图不该含「实验」页')
+  // 两边的公共页顺序一致，切赛道时页签不会跳位。
+  const shared = (list: string[]) => list.filter((name) => name === 'files' || name === 'pipeline' || name === 'figures' || name === 'overview')
+  assert.deepEqual(shared(contest), shared(research))
+  // 常量表与函数视图同源，防止两处各写一份慢慢跑偏。
+  assert.deepEqual(VIEWS_BY_TRACK.contest, contest)
+  assert.deepEqual(VIEWS_BY_TRACK.research, research)
+
+  // kind → 赛道：只有 contest 是竞赛，其余（含缺省、未知值）都是科研，与宿主同口径。
+  assert.equal(trackOfKind('contest'), 'contest')
+  assert.equal(trackOfKind('paper'), 'research')
+  assert.equal(trackOfKind(undefined), 'research')
+  assert.equal(trackOfKind('whatever'), 'research')
+  // 反向映射用的是项目 kind 的字面量 paper，不是赛道名 research。
+  assert.equal(kindOfTrack('contest'), 'contest')
+  assert.equal(kindOfTrack('research'), 'paper')
+})

@@ -794,16 +794,17 @@ function formatValue(value: unknown): string {
 
 // ── 总览视图 ────────────────────────────────────────────────────────────────
 
-function OverviewPanel({ model, api }: { model: PanelModel; api: PanelApi }) {
+function OverviewPanel({ model, api, track, pipeline }: { model: PanelModel; api: PanelApi; track: Track; pipeline: PipelineModel | null }) {
   if (model.kind === 'no-session') {
     return <div style={{ padding: 24, fontSize: 13, opacity: 0.7 }}>还没有可用的会话。先在左侧新建一个会话，把项目目录设为工作区，再回到这个面板。</div>
   }
   if (model.kind === 'no-project') {
     return (
       <div style={{ padding: 24, fontSize: 13, opacity: 0.7 }}>
-        当前会话的工作区里没有 <code>.mma/project.json</code>。点击下方按钮直接在面板中初始化项目。
+        当前会话的工作区里没有 <code>.mma/project.json</code>。点击下方按钮直接在面板中初始化项目；
+        面板顶部的赛道决定骨架按「{TRACK_LABEL[track]}」那一套建。
         <div style={{ marginTop: 16 }}>
-          <ActionButton label="初始化项目" primary onClick={api.startInit} />
+          <ActionButton label={`初始化${TRACK_LABEL[track]}项目`} primary onClick={api.startInit} />
         </div>
       </div>
     )
@@ -817,6 +818,24 @@ function OverviewPanel({ model, api }: { model: PanelModel; api: PanelApi }) {
     project.language === 'zh' ? '中文' : '英文',
     ...(typeof project.subProblems === 'number' ? [`${project.subProblems} 个子问题`] : []),
   ]
+  // 产物计数行两个赛道都用：科研同样要有登记、图与论文主文件。
+  const productRow = (
+    <div style={{ ...rowStyle, marginTop: 6, ...mutedStyle }}>
+      {track === 'contest' && (
+        <>
+          <span>建模报告 {model.reportBytes === null ? '缺' : `${Math.round(model.reportBytes / 100) / 10} KB`}</span>
+          <span>·</span>
+        </>
+      )}
+      <span>脚本 {model.codeFiles}</span>
+      <span>·</span>
+      <span>登记 {model.registryEntries.length}</span>
+      <span>·</span>
+      <span>图 {model.figureFiles}</span>
+      <span>·</span>
+      <span>论文 {model.paperBytes === null ? '缺' : `${Math.round(model.paperBytes / 100) / 10} KB`}</span>
+    </div>
+  )
 
   return (
     <div style={{ padding: '12px 16px', fontSize: 13, maxWidth: 900 }}>
@@ -830,32 +849,78 @@ function OverviewPanel({ model, api }: { model: PanelModel; api: PanelApi }) {
       </div>
       {model.workspaceLabel !== null && <div style={{ ...mutedStyle, ...monoStyle, marginBottom: 12 }}>{model.workspaceLabel}</div>}
 
-      <div style={cardStyle}>
-        <p style={titleStyle}>阶段</p>
-        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap' }}>
-          {STAGE_ORDER.map((stage, index) => (
-            <React.Fragment key={stage}>
-              {index > 0 && <span style={{ margin: '0 8px', opacity: 0.4 }}>→</span>}
-              <StageChip stage={stage} passed={model.stagePassed[stage]} hint={model.stageHints[stage]} />
-            </React.Fragment>
-          ))}
-          <span style={{ ...mutedStyle, marginLeft: 'auto' }}>当前 {STAGE_LABEL[currentStage]}</span>
+      {track === 'contest' ? (
+        <div style={cardStyle}>
+          <p style={titleStyle}>阶段</p>
+          <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap' }}>
+            {STAGE_ORDER.map((stage, index) => (
+              <React.Fragment key={stage}>
+                {index > 0 && <span style={{ margin: '0 8px', opacity: 0.4 }}>→</span>}
+                <StageChip stage={stage} passed={model.stagePassed[stage]} hint={model.stageHints[stage]} />
+              </React.Fragment>
+            ))}
+            <span style={{ ...mutedStyle, marginLeft: 'auto' }}>当前 {STAGE_LABEL[currentStage]}</span>
+          </div>
+          {productRow}
+          <div style={{ marginTop: 10 }}>
+            <ActionButton label="运行 mma_check" primary onClick={api.startCheck} />
+          </div>
         </div>
-        <div style={{ ...rowStyle, marginTop: 6, ...mutedStyle }}>
-          <span>建模报告 {model.reportBytes === null ? '缺' : `${Math.round(model.reportBytes / 100) / 10} KB`}</span>
-          <span>·</span>
-          <span>脚本 {model.codeFiles}</span>
-          <span>·</span>
-          <span>登记 {model.registryEntries.length}</span>
-          <span>·</span>
-          <span>图 {model.figureFiles}</span>
-          <span>·</span>
-          <span>论文 {model.paperBytes === null ? '缺' : `${Math.round(model.paperBytes / 100) / 10} KB`}</span>
+      ) : (
+        <div style={cardStyle}>
+          <p style={titleStyle}>研究进度</p>
+          {pipeline === null ? (
+            <p style={mutedStyle}>正在读取流水线…</p>
+          ) : pipeline.kind !== 'ok' ? (
+            <p style={mutedStyle}>还没有启动科研流水线：去「流水线」页启动后，这里按六个步骤显示进度。</p>
+          ) : (
+            <>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
+                {pipeline.steps.map((step) => (
+                  <span
+                    key={step.step}
+                    title={`${step.title}${step.missing.length > 0 ? `：缺 ${step.missing.join('；')}` : ''}`}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      border: '1px solid rgba(127,127,127,0.3)',
+                      borderRadius: 999,
+                      padding: '1px 8px',
+                      fontSize: 11,
+                      opacity: step.status === 'pending' ? 0.45 : 1,
+                    }}
+                  >
+                    <span style={{ width: 6, height: 6, borderRadius: 3, background: STEP_STATUS_COLOR[step.status], display: 'inline-block' }} />
+                    {step.title}
+                  </span>
+                ))}
+              </div>
+              <div style={{ ...rowStyle, ...mutedStyle }}>
+                <span>
+                  已完成 {pipeline.steps.filter((step) => step.status === 'done').length}/{pipeline.steps.length} 步
+                </span>
+                {!pipeline.started && (
+                  <>
+                    <span>·</span>
+                    <span>工作流未启动</span>
+                  </>
+                )}
+                {pipeline.steps.some((step) => step.status === 'awaiting-approval') && (
+                  <>
+                    <span>·</span>
+                    <span style={{ color: '#d4a017' }}>有审批门等你拍板</span>
+                  </>
+                )}
+              </div>
+            </>
+          )}
+          {productRow}
+          <div style={{ marginTop: 10, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <ActionButton label="运行 mma_check" primary onClick={api.startCheck} />
+          </div>
         </div>
-        <div style={{ marginTop: 10 }}>
-          <ActionButton label="运行 mma_check" primary onClick={api.startCheck} />
-        </div>
-      </div>
+      )}
 
       <div style={cardStyle}>
         <p style={titleStyle}>登记数值（results/registry.json）</p>
@@ -2110,7 +2175,64 @@ function FiguresPanel({ explorer, load, onAskAi, onReplan }: {
 // ── 研究与实验视图（0.7.0） ────────────────────────────────────────────────
 
 type ViewId = 'files' | 'pipeline' | 'research' | 'lab' | 'figures' | 'overview'
-const VIEW_ORDER: ViewId[] = ['files', 'pipeline', 'research', 'lab', 'figures', 'overview']
+
+/**
+ * 赛道：竞赛是「建模→编码→写作→校验」，科研是「综述→想法→新颖性→实验→写作→审稿」。
+ * 两条链的产物、工具与页签都不一样，所以面板在入口处就分开，而不是混在一起给六个页。
+ */
+export type Track = 'contest' | 'research'
+
+export const TRACK_LABEL: Record<Track, string> = { contest: '数模竞赛', research: '科研论文' }
+
+/**
+ * 视图集合按赛道分：想法与实验两页只有科研侧有对应工具链
+ * （mma_generateIdeas / mma_planExperiments 依赖 .mma/ideas.json），
+ * 竞赛项目给这两个入口只会在页面上报「未初始化」，不如不给。
+ */
+export const VIEWS_BY_TRACK: Record<Track, ViewId[]> = {
+  contest: ['files', 'pipeline', 'figures', 'overview'],
+  research: ['files', 'pipeline', 'research', 'lab', 'figures', 'overview'],
+}
+
+/** 项目 kind → 赛道。缺省按科研，与宿主 defaultTemplate 同口径。 */
+export function trackOfKind(kind: unknown): Track {
+  return kind === 'contest' ? 'contest' : 'research'
+}
+
+/** 赛道 → 初始化时预选的项目 kind（科研侧的 kind 叫 paper，不是 research）。 */
+export function kindOfTrack(track: Track): 'contest' | 'paper' {
+  return track === 'contest' ? 'contest' : 'paper'
+}
+
+export function viewsForTrack(track: Track): ViewId[] {
+  return VIEWS_BY_TRACK[track]
+}
+
+/** 赛道选择记在 localStorage：下次打开还停在你上次用的那条链上。 */
+const TRACK_STORAGE_KEY = 'mathmodel.track'
+
+/**
+ * 你显式选过的赛道；从没选过返回 null。
+ * 与「默认竞赛」分开，是为了让初始化表单能区分「你选了竞赛」和「你还没选」——
+ * 后者应该让探测出来的 kind 建议说话，前者不该被探测结果覆盖。
+ */
+function readStoredTrack(): Track | null {
+  try {
+    const raw = window.localStorage.getItem(TRACK_STORAGE_KEY)
+    return raw === 'contest' || raw === 'research' ? raw : null
+  } catch {
+    // 隐私模式或沙箱里 localStorage 可能直接抛错：记住偏好是加分项，不该拦住建面板。
+    return null
+  }
+}
+
+function storeTrack(track: Track): void {
+  try {
+    window.localStorage.setItem(TRACK_STORAGE_KEY, track)
+  } catch {
+    // 同上：写不进去就只是不记住。
+  }
+}
 
 type IdeaRow = {
   name: string
@@ -2508,6 +2630,7 @@ function PanelIcon(props: { size?: number } = {}) {
 
 function MathModelPanel(props: { api: PanelApi }) {
   const [view, setView] = React.useState<ViewId>('files')
+  const [trackChoice, setTrackChoice] = React.useState<Track | null>(readStoredTrack)
   const [model, setModel] = React.useState<PanelModel | null>(null)
   const [pipeline, setPipeline] = React.useState<PipelineModel | null>(null)
   const [research, setResearch] = React.useState<ResearchModel | null>(null)
@@ -2516,8 +2639,25 @@ function MathModelPanel(props: { api: PanelApi }) {
   const [error, setError] = React.useState<string | null>(null)
   const [notice, setNotice] = React.useState<string | null>(null)
   const [checkResult, setCheckResult] = React.useState<PanelCheckResult | null>(null)
+  const [rootRef, rootWidth] = useWidth<HTMLDivElement>()
   const sessionId = React.useMemo(() => props.api.explorer.session(), [props.api])
   const projectDirs = model?.kind === 'ok' ? model.project.dirs : undefined
+
+  /**
+   * 有项目时赛道跟着项目的 kind 走并且锁死：kind 写在 .mma/project.json 里，
+   * 面板上一个开关改不了它，让按钮可点只会让人以为改成功了。
+   * 没有项目时才用你上次选的那条链，没选过则默认竞赛。
+   */
+  const projectKind = model?.kind === 'ok' ? model.project.kind : undefined
+  const trackLocked = projectKind !== undefined
+  const track: Track = trackLocked ? trackOfKind(projectKind) : (trackChoice ?? 'contest')
+  const views = viewsForTrack(track)
+
+  const selectTrack = (next: Track): void => {
+    if (trackLocked || next === track) return
+    setTrackChoice(next)
+    storeTrack(next)
+  }
 
   const reloadOverview = React.useCallback(() => {
     props.api
@@ -2557,10 +2697,16 @@ function MathModelPanel(props: { api: PanelApi }) {
     reloadOverview()
   }, [reloadOverview])
 
+  // 切赛道后当前视图可能不在新集合里（研究/实验只属于科研）：退回文件页，
+  // 已打开的文件与搜索词都在 FileExplorer 自己的状态里，不会丢。
+  React.useEffect(() => {
+    if (!views.includes(view)) setView('files')
+  }, [track, view])
+
   React.useEffect(() => {
     const changed = () => {
       reloadOverview()
-      if (view === 'pipeline') reloadPipeline()
+      if (view === 'pipeline' || track === 'research') reloadPipeline()
       if (view === 'research') reloadResearch()
       if (view === 'lab') reloadLab()
     }
@@ -2586,13 +2732,15 @@ function MathModelPanel(props: { api: PanelApi }) {
       window.removeEventListener('mathmodel:check', checked)
       window.removeEventListener('mathmodel:form', opened)
     }
-  }, [reloadOverview, reloadPipeline, reloadResearch, reloadLab, view])
+  }, [reloadOverview, reloadPipeline, reloadResearch, reloadLab, view, track])
 
+  // 取数跟着「当前赛道的可见视图」走：隐藏的视图不再发 Remote 请求。
+  // 科研的阶段条是流水线派生的（2/6 步），所以科研赛道下即使停在文件页也要读它。
   React.useEffect(() => {
-    if (view === 'pipeline') reloadPipeline()
+    if (view === 'pipeline' || track === 'research') reloadPipeline()
     if (view === 'research') reloadResearch()
     if (view === 'lab') reloadLab()
-  }, [reloadPipeline, reloadResearch, reloadLab, view])
+  }, [reloadPipeline, reloadResearch, reloadLab, view, track])
 
   // 5 秒兜底轮询：右栏 tab 的会话是固定的（宿主按会话派发正文），这里只负责把
   // 外部改动（AI 写文件、别的工具登记数值）拉回来，切 tab 回来也能看到新内容。
@@ -2601,15 +2749,21 @@ function MathModelPanel(props: { api: PanelApi }) {
     const timer = window.setInterval(() => {
       setSessionTick((tick) => tick + 1)
       if (view === 'overview') reloadOverview()
-      if (view === 'pipeline') reloadPipeline()
+      if (view === 'pipeline' || track === 'research') reloadPipeline()
       if (view === 'research') reloadResearch()
       if (view === 'lab') reloadLab()
     }, 5000)
     return () => window.clearInterval(timer)
-  }, [reloadOverview, reloadPipeline, reloadResearch, reloadLab, view])
+  }, [reloadOverview, reloadPipeline, reloadResearch, reloadLab, view, track])
 
+  /**
+   * 阶段条按赛道分口径：
+   * - 竞赛是四阶段产物链（建模→编码→写作→校验），就是 deriveStages 算的那四个；
+   * - 科研没有这四阶段，它的进度在流水线的六个步骤里，所以只给一个「2/6」计数，
+   *   点开总览看步骤详情。硬套竞赛阶段条只会给科研项目显示四个红点。
+   */
   const stageStrip =
-    model?.kind === 'ok' ? (
+    model?.kind === 'ok' && track === 'contest' ? (
       <span style={{ display: 'inline-flex', alignItems: 'center', marginLeft: 12 }}>
         {STAGE_ORDER.map((stage, index) => (
           <React.Fragment key={stage}>
@@ -2618,19 +2772,62 @@ function MathModelPanel(props: { api: PanelApi }) {
           </React.Fragment>
         ))}
       </span>
+    ) : model?.kind === 'ok' && pipeline?.kind === 'ok' ? (
+      <span style={{ ...mutedStyle, marginLeft: 12, whiteSpace: 'nowrap' }} title="科研流水线的步骤进度，详情见总览">
+        {pipeline.steps.filter((step) => step.status === 'done').length}/{pipeline.steps.length} 步
+        {pipeline.complete ? ' · 完成' : ''}
+      </span>
     ) : null
 
   const VIEW_LABEL: Record<ViewId, string> = { files: '文件', pipeline: '流水线', research: '研究', lab: '实验', figures: '图表库', overview: '总览' }
-  // 右栏是窄列：阶段条挪到可换行的第二行，六个视图做成等分切换条。
+  // 右栏是窄列：第一行放标题与赛道，第二行放该赛道的等分视图条。
+  // 宽度 < 420 时阶段条整行不渲染——总览里有同一份信息，窄列里挤成两行反而更难读。
+  const showStageStrip = stageStrip !== null && (rootWidth === 0 || rootWidth >= 420)
   const header = (
     <div style={{ flexShrink: 0, borderBottom: '1px solid rgba(127,127,127,0.25)' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '7px 10px 4px' }}>
         <PanelIcon />
         <span style={{ fontSize: 13, fontWeight: 600 }}>数模论文</span>
-        {stageStrip !== null && <span style={{ display: 'inline-flex', alignItems: 'center', marginLeft: 'auto', flexWrap: 'wrap' }}>{stageStrip}</span>}
+        <span style={{ flex: 1 }} />
+        <span
+          role="group"
+          aria-label="赛道"
+          title={trackLocked ? `跟随项目类型（${TRACK_LABEL[track]}），不能在这里改` : '选择要走的链条；没有项目时会按它预选项目类型'}
+          style={{ display: 'inline-flex', gap: 2, padding: 2, borderRadius: 999, background: 'rgba(127,127,127,0.12)' }}
+        >
+          {(Object.keys(TRACK_LABEL) as Track[]).map((name) => {
+            const active = track === name
+            const dimmed = trackLocked && !active
+            return (
+              <span
+                key={name}
+                role="tab"
+                aria-selected={active}
+                onClick={() => selectTrack(name)}
+                style={{
+                  padding: '2px 8px',
+                  fontSize: 11,
+                  whiteSpace: 'nowrap',
+                  borderRadius: 999,
+                  cursor: trackLocked ? 'default' : 'pointer',
+                  opacity: dimmed ? 0.28 : 1,
+                  background: active ? 'rgba(127,127,127,0.24)' : 'transparent',
+                  fontWeight: active ? 600 : 400,
+                }}
+              >
+                {TRACK_LABEL[name]}
+              </span>
+            )
+          })}
+        </span>
       </div>
+      {showStageStrip && (
+        <div style={{ padding: '0 10px 4px', display: 'flex', flexWrap: 'wrap', alignItems: 'center', fontSize: 11 }}>
+          {stageStrip}
+        </div>
+      )}
       <div style={{ display: 'flex', gap: 0, padding: '0 8px 6px', overflowX: 'auto' }}>
-        {VIEW_ORDER.map((name) => (
+        {views.map((name) => (
           <span
             key={name}
             role="tab"
@@ -2676,13 +2873,16 @@ function MathModelPanel(props: { api: PanelApi }) {
   } else if (model === null) {
     body = <div style={{ padding: 24, fontSize: 13, opacity: 0.6 }}>正在读取项目状态…</div>
   } else {
-    body = <OverviewPanel model={model} api={props.api} />
+    body = <OverviewPanel model={model} api={props.api} track={track} pipeline={pipeline} />
   }
 
   return (
     // 右栏 tab 正文是 height:100% 的弹性列（SidebarRight.module.css 的 .tabBody）：
     // 根节点必须撑满并交出滚动权，不能自带滚动容器，否则弹窗与列表会被裁。
-    <div style={{ position: 'relative', height: '100%', minHeight: 0, minWidth: 0, display: 'flex', flexDirection: 'column', fontSize: 12 }}>
+    <div
+      ref={rootRef}
+      style={{ position: 'relative', height: '100%', minHeight: 0, minWidth: 0, display: 'flex', flexDirection: 'column', fontSize: 12 }}
+    >
       {header}
       {error !== null && <div style={{ flexShrink: 0, padding: '6px 10px', fontSize: 11, color: '#c25e5e', borderBottom: '1px solid rgba(127,127,127,0.25)' }}>{error}</div>}
       {notice !== null && <div style={{ flexShrink: 0, padding: '6px 10px', fontSize: 11, color: '#2e9e5b', borderBottom: '1px solid rgba(127,127,127,0.25)' }}>{notice}</div>}
@@ -2909,6 +3109,10 @@ export async function apply(outer: PanelContext): Promise<() => Promise<void>> {
       startInit: async () => {
         try {
           const projectDir = requireProjectDir(ctx)
+          // 面板顶部选定的赛道存在 localStorage 里：初始化时按它预选 kind，
+          // 没选过则让探测建议说话。面板与 api 分属两处状态，读同一个键即可对齐。
+          const chosen = readStoredTrack()
+          const kind = chosen === null ? undefined : kindOfTrack(chosen)
           notifyBusy('正在探测工作区…')
           const probe = await call<ProbeRaw>('probe', [projectDir]).catch((error: unknown) => {
             notifyError(error)
@@ -2921,12 +3125,18 @@ export async function apply(outer: PanelContext): Promise<() => Promise<void>> {
               name: 'kind',
               label: '项目类型',
               kind: 'select',
-              initial: probe.kindSuggested,
+              // 你在面板顶部选定的赛道优先：显式选过就按它预选，没选过才让探测建议说话。
+              initial: kind ?? probe.kindSuggested,
               options: [
                 { value: 'contest', label: '数学建模竞赛' },
                 { value: 'paper', label: '科研论文' },
               ],
-              hint: probe.looksLikeContest ? '正文里有「问题一 / Problem A」一类线索，默认按竞赛' : '没找到赛题线索，默认按科研论文',
+              hint:
+                kind !== undefined
+                  ? '来自面板顶部选定的赛道'
+                  : probe.looksLikeContest
+                    ? '正文里有「问题一 / Problem A」一类线索，默认按竞赛'
+                    : '没找到赛题线索，默认按科研论文',
             },
             {
               name: 'engine',
