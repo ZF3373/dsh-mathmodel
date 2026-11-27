@@ -77,6 +77,9 @@ export const MATHMODEL_REMOTE: TypertRemoteContribution = {
     endpoint('reopenExperiment', [projectDir()]),
     // 0.7.0：审稿意见转修改清单
     endpoint('reviewFixTasks', [projectDir(), input()]),
+    // 0.11.0：RetainPDF 译文直读（不依赖它的后端进程）
+    endpoint('retainPdfLibrary', [input()]),
+    endpoint('retainPdfFile', [input()]),
   ],
 }
 

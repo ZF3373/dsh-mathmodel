@@ -699,7 +699,31 @@ dsh --profile __PROFILE__
 
 ## 13. 版本变更记录
 
-### 0.10.0（当前）
+### 0.11.0（当前）
+
+**新增能力**：面板加一个「译文」页，直接读 [RetainPDF](https://github.com/wxyhgk/retain-pdf) 翻译好的 PDF（用户要求「直接读磁盘，作为独立页并在打开面板后可以常驻」）。
+
+| 变更 | 内容 |
+|---|---|
+| 数据面 | `src/retainpdf.ts`：扫 `<数据目录>/jobs/*/rendered/*-translated.pdf`，按 mtime 倒序列出；0 字节半成品跳过；书名从 `-translated.pdf` 反推 |
+| 目录探测 | 配置 → `~/.retainpdf/run/backend.json` 的 `data_dir`（剥 `\\?\` 长路径前缀）→ 桌面版 `%APPDATA%/retain-pdf-desktop/data` → `~/.retainpdf`。找不到时把 `searched` 列给用户 |
+| 原文找回 | 复用 OCR 的作业自己 `source/` 为空，原文靠 `artifacts/pipeline_summary.json` 的 `source_pdf` 指回另一个作业；这样「原文对照」在那种作业上也可用 |
+| 端点 | 新增 `retainPdfLibrary` 与 `retainPdfFile` 两个 Remote（后者回 base64，Remote 线格式不传裸二进制），descriptor 同步登记 |
+| 视图 | `ViewId` 加 `retain`；两个赛道的 `VIEWS_BY_TRACK` 都带上它（竞赛读英文赛题、科研读英文文献是同一件事） |
+| 渲染 | PDF 由宿主取字节、面板 blob 化后 `<embed>`：右栏是 web 页面，`file://` 与本地 HTTP 都不成立 |
+| 路径安全 | 客户端传回的绝对路径在宿主侧重新校验，只放行 `jobs/<id>/(rendered|source)/*.pdf`；越界、穿越、非 PDF 全部拒绝 |
+| 版本 | 0.10.0 → 0.11.0 |
+
+**关键取舍**：
+
+- **读磁盘而不是调 HTTP API**。RetainPDF 的 API（`http://127.0.0.1:41000`）能给书名、阅读状态和按需生成的 `side-by-side.pdf`，但它要求后端进程在跑；用户明确要磁盘直读。代价是：拿不到书库里「还没翻译」的书，也生成不了按需产物——这两点写进 README 了。
+- **书名只能从文件名反推**。作业目录名是时间戳，数据库（`db/jobs.db`，SQLite）里才有真正的书名。为了不引入 sqlite 依赖、也不依赖进程，选了文件名这条弱信号；后果是书名等于原 PDF 文件名，重名时靠作业编号区分。
+- **不做缓存**。每次进页面重扫目录。55 个作业大约几十毫秒，比维护一份可能过期的索引划算；面板打开时扫一次、点刷新再扫一次。
+- **blob URL 必须自己回收**。换书、切对照、卸载三处都 `revokeObjectURL`，否则每开一本书就漏一份 PDF（最大的一份 10MB）。
+
+**验证**：152 用例全绿（新增 7 条：目录优先顺序、书名反推、`pipeline_summary` 接回原文、`run/backend.json` 长路径剥离、路径越界的 6 种形态、字节读取、未安装时的 `RETAINPDF_NOT_FOUND`）；另跑渲染级探针 18 条断言（用本机真实的 36 本已翻译书：列出、书名、目录、点开读 PDF、blob 化、embed、返回列表；没装时的空状态；有目录但没译文；没初始化项目也能读），全通过。
+
+### 0.10.0
 
 **新增能力**：参考 [Agentero](https://github.com/poco-ai/Agentero) 的 dsh 插件（`poco-ai/agentero-dsh-plugin`）优化面板的几处基础做法。挑的是它验证过的、我们确实欠缺的部分，没有照搬它的 UI 体系。
 

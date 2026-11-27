@@ -38,6 +38,7 @@ import { MathModelError } from '../errors.js';
 import { probeWorkspace } from '../probe.js';
 import { RESEARCH_DEFAULTS, researchOptions } from '../tools/shared.js';
 import { createWorkspaceFile, deleteWorkspaceFile, readWorkspaceText, renameWorkspaceFile, writeWorkspaceText } from './files.js';
+import { listRetainPdfLibrary, readRetainPdfFile } from '../retainpdf.js';
 import { continueTranslation } from './translate.js';
 import { runReview, reviewFixTasks } from './review.js';
 import { replanFigure } from './figure.js';
@@ -89,6 +90,8 @@ let MathModelRemote = (() => {
     let _translateContinue_decorators;
     let _reviewRun_decorators;
     let _figureReplan_decorators;
+    let _retainPdfLibrary_decorators;
+    let _retainPdfFile_decorators;
     let _readText_decorators;
     let _writeText_decorators;
     let _createFile_decorators;
@@ -128,6 +131,8 @@ let MathModelRemote = (() => {
             _translateContinue_decorators = [Remote];
             _reviewRun_decorators = [Remote];
             _figureReplan_decorators = [Remote];
+            _retainPdfLibrary_decorators = [Remote];
+            _retainPdfFile_decorators = [Remote];
             _readText_decorators = [Remote];
             _writeText_decorators = [Remote];
             _createFile_decorators = [Remote];
@@ -164,6 +169,8 @@ let MathModelRemote = (() => {
             __esDecorate(this, null, _translateContinue_decorators, { kind: "method", name: "translateContinue", static: false, private: false, access: { has: obj => "translateContinue" in obj, get: obj => obj.translateContinue }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _reviewRun_decorators, { kind: "method", name: "reviewRun", static: false, private: false, access: { has: obj => "reviewRun" in obj, get: obj => obj.reviewRun }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _figureReplan_decorators, { kind: "method", name: "figureReplan", static: false, private: false, access: { has: obj => "figureReplan" in obj, get: obj => obj.figureReplan }, metadata: _metadata }, null, _instanceExtraInitializers);
+            __esDecorate(this, null, _retainPdfLibrary_decorators, { kind: "method", name: "retainPdfLibrary", static: false, private: false, access: { has: obj => "retainPdfLibrary" in obj, get: obj => obj.retainPdfLibrary }, metadata: _metadata }, null, _instanceExtraInitializers);
+            __esDecorate(this, null, _retainPdfFile_decorators, { kind: "method", name: "retainPdfFile", static: false, private: false, access: { has: obj => "retainPdfFile" in obj, get: obj => obj.retainPdfFile }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _readText_decorators, { kind: "method", name: "readText", static: false, private: false, access: { has: obj => "readText" in obj, get: obj => obj.readText }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _writeText_decorators, { kind: "method", name: "writeText", static: false, private: false, access: { has: obj => "writeText" in obj, get: obj => obj.writeText }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _createFile_decorators, { kind: "method", name: "createFile", static: false, private: false, access: { has: obj => "createFile" in obj, get: obj => obj.createFile }, metadata: _metadata }, null, _instanceExtraInitializers);
@@ -273,6 +280,30 @@ let MathModelRemote = (() => {
         }
         figureReplan(projectDir, path, instruction, signal) {
             return this.fileOperation((current) => replanFigure(this.ctx, projectDir, path, instruction, current), signal);
+        }
+        /**
+         * RetainPDF 书库：列出所有已翻译的书（作业）与它们的译文 PDF。
+         * 不依赖 RetainPDF 后端进程——产物就在盘上（见 src/retainpdf.ts）。
+         * @param input - retainpdfDataDir 可覆盖数据目录；省略则按约定位置探测。
+         */
+        retainPdfLibrary(input, signal) {
+            const options = objectInput(input);
+            const dataDir = typeof options.retainpdfDataDir === 'string' ? options.retainpdfDataDir : undefined;
+            return this.fileOperation((current) => listRetainPdfLibrary({ dataDir }, current), signal);
+        }
+        /** 读一份 RetainPDF 的译文或原文 PDF（字节由面板自己渲染，不走浏览器 HTTP）。 */
+        retainPdfFile(input, signal) {
+            const options = objectInput(input);
+            const path = options.path;
+            if (typeof path !== 'string') {
+                throw new RemoteError('mathmodel/invalid-args', 'path 必须是字符串', { violations: ['path 必须是字符串'] });
+            }
+            const dataDir = typeof options.retainpdfDataDir === 'string' ? options.retainpdfDataDir : undefined;
+            return this.fileOperation(async (current) => {
+                const file = await readRetainPdfFile({ dataDir }, path, current);
+                // 字节走 base64：Remote 的 JSON 线格式不传裸二进制。
+                return { path: file.path, name: file.name, base64: Buffer.from(file.bytes).toString('base64') };
+            }, signal);
         }
         readText(projectDir, path, signal) {
             return this.fileOperation((current) => readWorkspaceText(projectDir, path, current), signal);

@@ -1,0 +1,295 @@
+import { readdir, readFile, stat } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { basename, dirname, join, resolve } from 'node:path'
+import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
+import { toIoError } from './errors.js'
+
+/**
+ * RetainPDF（https://github.com/wxyhgk/retain-pdf）的译文直读。
+ *
+ * 为什么读磁盘而不是调它的 HTTP API：用户明确要「直接读磁盘」，而且这样做不依赖
+ * RetainPDF 后端进程是否在跑——它的产物本来就在盘上，API 只是另一条读取路径。
+ *
+ * 数据目录按这个顺序找：
+ *   1. 显式配置（panel.retainpdfDataDir）；
+ *   2. <home>/.retainpdf/run/backend.json 里的 data_dir —— 桌面版启动时写在那，
+ *      而且带 \\?\ 前缀（Windows 长路径），要剥掉；
+ *   3. 桌面版默认位置（AppData/Roaming/retain-pdf-desktop/data）；
+ *   4. <home>/.retainpdf（Docker/命令行部署的默认位置）。
+ *
+ * 作业目录形如 jobs/<job_id>/，每个作业里有：
+ *   source/<原名>.pdf                     原文（复用 OCR 时这里可能是空的）
+ *   rendered/<原名>-translated.pdf        译文 —— 我们要的就是它
+ *   artifacts/pipeline_summary.json       里面有 source_pdf / output_pdf 的绝对路径，
+ *                                         能把复用 OCR 的作业接回真正存放原文的作业
+ *   rendered/typst/                       排版中间产物（不展示）
+ *
+ * 目录名是时间戳（20261028122811-6a925d），不含书名；书名从译文文件名里取，
+ * 去掉 `-translated` 后缀。拿不到就退回作业编号。
+ */
+
+/** RetainPDF 的默认 API/数据位置；只用于在没有配置文件时兜底。 */
+const DEFAULT_DATA_DIRS = [
+  join(homedir(), '.retainpdf'),
+  // Windows 桌面版：Electron 的 userData 目录。
+  ...(process.platform === 'win32' && process.env.APPDATA !== undefined
+    ? [join(process.env.APPDATA, 'retain-pdf-desktop', 'data')]
+    : []),
+]
+
+const TRANSLATED_SUFFIX = '-translated.pdf'
+/** 一个作业目录里最多列这么多文件，防止异常目录把面板拖住。 */
+const MAX_PAGES = 400
+
+export type RetainPdfPage = {
+  /** 作业编号，同时是面板里的稳定标识。 */
+  jobId: string
+  /** 书名：从译文文件名推出来，拿不到就是作业编号。 */
+  title: string
+  /** 译文 PDF 的绝对路径（已剥离 Windows 长路径前缀）。 */
+  translatedPath: string
+  /** 原文 PDF 的绝对路径；复用 OCR 的作业靠 pipeline_summary 找回来，找不到就是 null。 */
+  sourcePath: string | null
+  /** 译文 PDF 的字节数与修改时间（ISO），用于排序与「多久以前翻的」。 */
+  bytes: number
+  modifiedAt: string
+  /** 译文 Markdown 是否存在（translated/*.md 或 md/full.md），有就在面板里可以直接看文字版。 */
+  hasMarkdown: boolean
+}
+
+export type RetainPdfLibrary = {
+  /** 实际使用的数据目录；null 表示没找到任何 RetainPDF 数据。 */
+  dataDir: string | null
+  /** 找过的候选目录，面板在「没检测到」时把它们列出来，省得用户猜。 */
+  searched: string[]
+  pages: RetainPdfPage[]
+  /** 目录里有作业但一个译文都没有时，面板要能说清是「没装」还是「还没翻」。 */
+  jobCount: number
+}
+
+/** Windows 的长路径前缀 \\?\ 或 //?/ 会让部分 Node API 与面板展示都不好看，统一剥掉。 */
+function stripLongPathPrefix(path: string): string {
+  return path.startsWith('\\\\?\\') ? path.slice(4) : path.startsWith('//?/') ? path.slice(4) : path
+}
+
+async function isDirectory(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 从 ~/.retainpdf/run/backend.json 读桌面版的数据目录。
+ * 那个文件是 RetainPDF 桌面版启动时写的运行态信息，含 data_dir；不存在或损坏都只是「没找到」。
+ */
+async function dataDirFromRunState(home: string): Promise<string | null> {
+  const runState = join(home, '.retainpdf', 'run', 'backend.json')
+  try {
+    const raw = await readFile(runState, 'utf8')
+    const parsed = JSON.parse(raw) as { data_dir?: unknown }
+    if (typeof parsed?.data_dir !== 'string' || parsed.data_dir.length === 0) return null
+    return stripLongPathPrefix(parsed.data_dir)
+  } catch {
+    return null
+  }
+}
+
+async function resolveDataDir(
+  configured: string | undefined,
+  home: string,
+  defaults: readonly string[] = DEFAULT_DATA_DIRS,
+): Promise<{ dataDir: string | null; searched: string[] }> {
+  const searched: string[] = []
+  const candidates: string[] = []
+  if (typeof configured === 'string' && configured.trim().length > 0) candidates.push(resolve(configured.trim()))
+  const fromRunState = await dataDirFromRunState(home)
+  if (fromRunState !== null) candidates.push(fromRunState)
+  candidates.push(...defaults)
+
+  for (const candidate of candidates) {
+    searched.push(candidate)
+    // 认的是「有 jobs 子目录」而不是「目录存在」：~/.retainpdf 可能只有配置没有数据。
+    if (await isDirectory(join(candidate, 'jobs'))) return { dataDir: candidate, searched }
+  }
+  return { dataDir: null, searched }
+}
+
+/** 读 pipeline_summary.json 里的 source_pdf；复用 OCR 的作业靠自己没有 source/ 才需要它。 */
+async function sourceFromPipelineSummary(jobRoot: string, signal?: AbortSignal): Promise<string | null> {
+  try {
+    signal?.throwIfAborted()
+    const raw = await readFile(join(jobRoot, 'artifacts', 'pipeline_summary.json'), 'utf8')
+    const parsed = JSON.parse(raw) as { source_pdf?: unknown }
+    if (typeof parsed?.source_pdf !== 'string' || parsed.source_pdf.length === 0) return null
+    return stripLongPathPrefix(parsed.source_pdf)
+  } catch {
+    return null
+  }
+}
+
+/** 作业自己的 source/ 目录里的那个 PDF（复用 OCR 时为空）。 */
+async function sourceFromOwnDir(jobRoot: string, signal?: AbortSignal): Promise<string | null> {
+  try {
+    signal?.throwIfAborted()
+    const dir = join(jobRoot, 'source')
+    const entries = await readdir(dir)
+    const pdf = entries.find((name) => name.toLowerCase().endsWith('.pdf'))
+    return pdf === undefined ? null : join(dir, pdf)
+  } catch {
+    return null
+  }
+}
+
+async function hasMarkdown(jobRoot: string, signal?: AbortSignal): Promise<boolean> {
+  try {
+    signal?.throwIfAborted()
+    // 译文 Markdown 有两处可能：结构化 OCR 的 md/full.md，以及逐页译文。
+    if (await isDirectory(join(jobRoot, 'md'))) {
+      const entries = await readdir(join(jobRoot, 'md'))
+      if (entries.some((name) => name.toLowerCase().endsWith('.md'))) return true
+    }
+    return false
+  } catch {
+    return false
+  }
+}
+
+/** 从 `xxx-translated.pdf` 取书名；不是这个后缀就返回 null。 */
+function titleOfTranslated(name: string): string | null {
+  if (!name.toLowerCase().endsWith(TRANSLATED_SUFFIX)) return null
+  const title = name.slice(0, name.length - TRANSLATED_SUFFIX.length).trim()
+  return title.length === 0 ? null : title
+}
+
+async function readJob(jobId: string, dataDir: string, signal?: AbortSignal): Promise<RetainPdfPage | null> {
+  const jobRoot = join(dataDir, 'jobs', jobId)
+  let entries: string[]
+  try {
+    signal?.throwIfAborted()
+    entries = await readdir(join(jobRoot, 'rendered'))
+  } catch {
+    return null
+  }
+  const translated = entries.find((name) => titleOfTranslated(name) !== null)
+  if (translated === undefined) return null
+  const translatedPath = join(jobRoot, 'rendered', translated)
+  let info: { size: number; mtime: Date }
+  try {
+    const stat = await import('node:fs/promises').then((fs) => fs.stat(translatedPath))
+    info = { size: stat.size, mtime: stat.mtime }
+  } catch {
+    return null
+  }
+  // 0 字节的译文是渲染失败留下的半成品，列出来只会让人点开一个空文件。
+  if (info.size === 0) return null
+
+  const source = (await sourceFromOwnDir(jobRoot, signal)) ?? (await sourceFromPipelineSummary(jobRoot, signal))
+  return {
+    jobId,
+    title: titleOfTranslated(translated) ?? jobId,
+    translatedPath,
+    sourcePath: source,
+    bytes: info.size,
+    modifiedAt: info.mtime.toISOString(),
+    hasMarkdown: await hasMarkdown(jobRoot, signal),
+  }
+}
+
+/**
+ * 列出 RetainPDF 里所有已翻译的书，按修改时间倒序（最近翻的排前面）。
+ * @param options - retainpdfDataDir：显式数据目录；home：覆盖 home 目录（测试用）。
+ */
+export async function listRetainPdfLibrary(
+  options: { dataDir?: string | undefined; home?: string | undefined; defaults?: readonly string[] } = {},
+  signal?: AbortSignal,
+): Promise<RetainPdfLibrary> {
+  signal?.throwIfAborted()
+  const home = options.home ?? homedir()
+  const { dataDir, searched } = await resolveDataDir(options.dataDir, home, options.defaults)
+  if (dataDir === null) return { dataDir: null, searched, pages: [], jobCount: 0 }
+
+  let jobIds: string[]
+  try {
+    jobIds = await readdir(join(dataDir, 'jobs'))
+  } catch (error) {
+    throw toIoError(error, '列出 RetainPDF 作业', join(dataDir, 'jobs'))
+  }
+  const usable = jobIds.filter((name) => !name.startsWith('.')).slice(0, MAX_PAGES)
+  const pages: RetainPdfPage[] = []
+  for (const jobId of usable) {
+    signal?.throwIfAborted()
+    const page = await readJob(jobId, dataDir, signal)
+    if (page !== null) pages.push(page)
+  }
+  pages.sort((a, b) => (a.modifiedAt < b.modifiedAt ? 1 : a.modifiedAt > b.modifiedAt ? -1 : 0))
+  return { dataDir, searched, pages, jobCount: usable.length }
+}
+
+/**
+ * 解析一个要读的译文/原文文件，并把它钉在 RetainPDF 数据目录之内。
+ *
+ * 面板会把绝对路径传回来，这里必须自己验一遍：路径来自客户端，不能直接信。
+ * 允许的只有 `<dataDir>/jobs/<job_id>/rendered/*.pdf` 与
+ * `<dataDir>/jobs/<job_id>/source/*.pdf` 两种（source 允许跨作业，因为复用 OCR 时
+ * pipeline_summary 指向另一个作业的 source/）。
+ */
+export async function resolveRetainPdfFile(
+  options: { dataDir?: string | undefined; home?: string | undefined; defaults?: readonly string[] },
+  rawPath: string,
+  signal?: AbortSignal,
+): Promise<{ path: string; kind: 'translated' | 'source' }> {
+  signal?.throwIfAborted()
+  if (typeof rawPath !== 'string' || rawPath.trim().length === 0 || rawPath.includes('\0')) {
+    throw new RemoteError('mathmodel/invalid-args', '文件路径不能为空且不能包含 NUL', { violations: ['文件路径不能为空'] })
+  }
+  const home = options.home ?? homedir()
+  const { dataDir } = await resolveDataDir(options.dataDir, home, options.defaults)
+  if (dataDir === null) {
+    throw new RemoteError('mathmodel/failed', '没有找到 RetainPDF 数据目录', { code: 'RETAINPDF_NOT_FOUND' })
+  }
+  const target = resolve(stripLongPathPrefix(rawPath.trim()))
+  const root = resolve(dataDir)
+  const relative = target.slice(root.length)
+  if (!target.startsWith(root) || relative.length === 0) {
+    throw new RemoteError('mathmodel/invalid-args', '只能读取 RetainPDF 数据目录里的文件', { violations: ['路径越界'] })
+  }
+  const parts = relative.split(/[\\/]/).filter((part) => part.length > 0)
+  // jobs/<job_id>/(rendered|source)/<file>.pdf
+  const valid = parts.length === 4
+    && parts[0] === 'jobs'
+    && (parts[2] === 'rendered' || parts[2] === 'source')
+    && parts[3].toLowerCase().endsWith('.pdf')
+    && !parts.some((part) => part === '..' || part === '.')
+  if (!valid) {
+    throw new RemoteError('mathmodel/invalid-args', '只支持 RetainPDF 的译文与原文 PDF', { violations: ['路径不在允许的位置'] })
+  }
+  let info
+  try {
+    info = await stat(target)
+  } catch (error) {
+    throw toIoError(error, '读取 RetainPDF 文件', target)
+  }
+  if (!info.isFile()) {
+    throw new RemoteError('mathmodel/invalid-args', '目标不是一个文件', { violations: ['不是文件'] })
+  }
+  return { path: target, kind: parts[2] === 'rendered' ? 'translated' : 'source' }
+}
+
+/** 读整个 PDF 的字节；面板自己渲染，不经过浏览器的 HTTP 路径。 */
+export async function readRetainPdfFile(
+  options: { dataDir?: string | undefined; home?: string | undefined; defaults?: readonly string[] },
+  rawPath: string,
+  signal?: AbortSignal,
+): Promise<{ path: string; name: string; bytes: Uint8Array }> {
+  const resolved = await resolveRetainPdfFile(options, rawPath, signal)
+  try {
+    const data = await readFile(resolved.path)
+    // name 用 <job_id>/<文件名>：作业目录名是时间戳，带上它才看得出是哪一次翻译。
+    const jobId = basename(dirname(dirname(resolved.path)))
+    return { path: resolved.path, name: `${jobId}/${basename(resolved.path)}`, bytes: new Uint8Array(data) }
+  } catch (error) {
+    throw toIoError(error, '读取 RetainPDF 文件', resolved.path)
+  }
+}

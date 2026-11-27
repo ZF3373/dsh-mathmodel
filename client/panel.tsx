@@ -2332,7 +2332,7 @@ function FiguresPanel({ explorer, load, onAskAi, onReplan }: {
 
 // ── 研究与实验视图（0.7.0） ────────────────────────────────────────────────
 
-type ViewId = 'files' | 'pipeline' | 'research' | 'lab' | 'figures' | 'overview'
+type ViewId = 'files' | 'pipeline' | 'research' | 'lab' | 'figures' | 'retain' | 'overview'
 
 /**
  * 赛道：竞赛是「建模→编码→写作→校验」，科研是「综述→想法→新颖性→实验→写作→审稿」。
@@ -2348,8 +2348,9 @@ export const TRACK_LABEL: Record<Track, string> = { contest: '数模竞赛', res
  * 竞赛项目给这两个入口只会在页面上报「未初始化」，不如不给。
  */
 export const VIEWS_BY_TRACK: Record<Track, ViewId[]> = {
-  contest: ['files', 'pipeline', 'figures', 'overview'],
-  research: ['files', 'pipeline', 'research', 'lab', 'figures', 'overview'],
+  // 译文页（RetainPDF）两个赛道都有：竞赛读英文赛题、科研读英文文献，是同一件事。
+  contest: ['files', 'pipeline', 'figures', 'retain', 'overview'],
+  research: ['files', 'pipeline', 'research', 'lab', 'figures', 'retain', 'overview'],
 }
 
 /** 项目 kind → 赛道。缺省按科研，与宿主 defaultTemplate 同口径。 */
@@ -2741,6 +2742,38 @@ const logStyle: React.CSSProperties = {
   overflowY: 'auto',
 }
 
+// ── RetainPDF 译文（直读磁盘） ───────────────────────────────────────────────
+
+/** 宿主 src/retainpdf.ts 的返回结构。 */
+type RetainPage = {
+  jobId: string
+  title: string
+  translatedPath: string
+  sourcePath: string | null
+  bytes: number
+  modifiedAt: string
+  hasMarkdown: boolean
+}
+
+type RetainLibrary =
+  | { kind: 'ok'; dataDir: string; pages: RetainPage[]; jobCount: number }
+  /** 找不到数据目录：把找过的位置带出来，省得用户猜。 */
+  | { kind: 'not-found'; searched: string[] }
+
+type RetainApi = {
+  load: (signal?: AbortSignal) => Promise<RetainLibrary>
+  /** 读一份 PDF 的字节（base64 走线），面板自己 blob 化后内嵌渲染。 */
+  read: (path: string, signal?: AbortSignal) => Promise<Uint8Array | null>
+}
+
+/** base64 → 字节。btoa/atob 在二进制上有坑，用 Uint8Array 手动解码。 */
+function decodeBase64(input: string): Uint8Array {
+  const binary = atob(input)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
+  return bytes
+}
+
 type PanelApi = {
   overview: () => Promise<PanelModel>
   pipeline: () => Promise<PipelineModel>
@@ -2773,6 +2806,229 @@ type PanelApi = {
   replanFigure: (path: string) => void
   /** 生效配置里的审稿达标线；读不到时回退 80 */
   passScore: () => number
+  /** RetainPDF 译文库（直读磁盘，不依赖它的后端进程）。 */
+  retain: RetainApi
+}
+
+/**
+ * 译文页：列出 RetainPDF 里所有已翻译的书，点开在面板内直接看译文 PDF。
+ *
+ * 数据面是盘上的产物（`<数据目录>/jobs/<job>/rendered/*-translated.pdf`），
+ * 所以这个页在 RetainPDF 没运行时照样能用。原文与译文都从宿主取字节、在面板里
+ * blob 化——右栏是 web 页面，直接嵌 file:// 或本地 HTTP 都不成立。
+ */
+function RetainPanel({ api }: { api: RetainApi }) {
+  const [library, setLibrary] = React.useState<RetainLibrary | null>(null)
+  const [query, setQuery] = React.useState('')
+  const [open, setOpen] = React.useState<RetainPage | null>(null)
+  const [compare, setCompare] = React.useState(false)
+  const [pdf, setPdf] = React.useState<{ url: string; name: string } | null>(null)
+  const [sourcePdf, setSourcePdf] = React.useState<{ url: string; name: string } | null>(null)
+  const [loading, setLoading] = React.useState(true)
+  const [failed, setFailed] = React.useState<string | null>(null)
+
+  const reload = React.useCallback(() => {
+    setLoading(true)
+    setFailed(null)
+    api
+      .load()
+      .then((result) => setLibrary(result))
+      .catch((error: unknown) => setFailed(error instanceof Error ? error.message : String(error)))
+      .finally(() => setLoading(false))
+  }, [api])
+
+  React.useEffect(() => {
+    reload()
+  }, [reload])
+
+  // blob URL 必须自己回收：换书、切对照、卸载都要 revoke，否则每开一本书就漏一份 PDF。
+  const openDocument = React.useCallback(
+    (page: RetainPage) => {
+      setOpen(page)
+      setCompare(false)
+      setLoading(true)
+      setFailed(null)
+      api
+        .read(page.translatedPath)
+        .then((bytes) => {
+          if (bytes === null) {
+            setFailed('译文 PDF 读取失败')
+            return
+          }
+          const url = URL.createObjectURL(new Blob([bytes as unknown as BlobPart], { type: 'application/pdf' }))
+          setPdf((previous) => {
+            if (previous !== null) URL.revokeObjectURL(previous.url)
+            return { url, name: `${page.title}-translated.pdf` }
+          })
+        })
+        .catch((error: unknown) => setFailed(error instanceof Error ? error.message : String(error)))
+        .finally(() => setLoading(false))
+    },
+    [api],
+  )
+
+  // 打开原文用于并排对照；没有原文（只翻过、原文在别的作业且没写进 summary）就什么都不做。
+  React.useEffect(() => {
+    if (!compare || open === null || open.sourcePath === null) {
+      setSourcePdf((previous) => {
+        if (previous !== null) URL.revokeObjectURL(previous.url)
+        return null
+      })
+      return undefined
+    }
+    let alive = true
+    api
+      .read(open.sourcePath)
+      .then((bytes) => {
+        if (!alive || bytes === null) return
+        const url = URL.createObjectURL(new Blob([bytes as unknown as BlobPart], { type: 'application/pdf' }))
+        setSourcePdf((previous) => {
+          if (previous !== null) URL.revokeObjectURL(previous.url)
+          return { url, name: `${open.title}-source.pdf` }
+        })
+      })
+      .catch(() => undefined)
+    return () => {
+      alive = false
+    }
+  }, [api, compare, open])
+
+  React.useEffect(
+    () => () => {
+      setPdf((previous) => {
+        if (previous !== null) URL.revokeObjectURL(previous.url)
+        return null
+      })
+      setSourcePdf((previous) => {
+        if (previous !== null) URL.revokeObjectURL(previous.url)
+        return null
+      })
+    },
+    [],
+  )
+
+  const pages = React.useMemo(() => {
+    if (library === null || library.kind !== 'ok') return []
+    const needle = query.trim().toLowerCase()
+    if (needle.length === 0) return library.pages
+    return library.pages.filter((page) => page.title.toLowerCase().includes(needle) || page.jobId.includes(needle))
+  }, [library, query])
+
+  const head = (title: string, extra?: React.ReactNode) => (
+    <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 10 }}>
+      <h2 style={{ fontSize: 15, margin: 0 }}>{title}</h2>
+      {extra}
+      <span style={{ flex: 1 }} />
+      <ActionButton label="刷新" small onClick={reload} />
+    </div>
+  )
+
+  if (open !== null) {
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', minHeight: 0, flex: 1, padding: '10px 12px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8, flexWrap: 'wrap' }}>
+          <span onClick={() => setOpen(null)} style={{ cursor: 'pointer', opacity: 0.75, fontSize: 12 }}>‹ 译文库</span>
+          <span style={{ fontSize: 13, fontWeight: 600, maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={open.title}>
+            {open.title}
+          </span>
+          <span style={{ flex: 1 }} />
+          {open.sourcePath !== null && (
+            <ActionButton label={compare ? '只看译文' : '原文对照'} small onClick={() => setCompare((value) => !value)} />
+          )}
+          {pdf !== null && (
+            <ActionButton
+              label="下载译文"
+              small
+              onClick={() => {
+                const anchor = document.createElement('a')
+                anchor.href = pdf.url
+                anchor.download = pdf.name
+                anchor.click()
+              }}
+            />
+          )}
+        </div>
+        {failed !== null && <div style={{ ...mutedStyle, color: '#c25e5e', marginBottom: 6 }}>{failed}</div>}
+        {pdf === null ? (
+          <div style={{ padding: 24, fontSize: 13, opacity: 0.6 }}>{loading ? '正在读取译文 PDF…' : '没有可显示的译文'}</div>
+        ) : compare && sourcePdf !== null ? (
+          <div style={{ flex: 1, minHeight: 0, display: 'flex', gap: 6 }}>
+            <embed src={sourcePdf.url} type="application/pdf" style={{ flex: 1, minWidth: 0, borderRadius: 6 }} />
+            <embed src={pdf.url} type="application/pdf" style={{ flex: 1, minWidth: 0, borderRadius: 6 }} />
+          </div>
+        ) : (
+          <embed src={pdf.url} type="application/pdf" style={{ flex: 1, minHeight: 320, borderRadius: 6 }} />
+        )}
+      </div>
+    )
+  }
+
+  return (
+    <div style={{ padding: '12px 16px', fontSize: 13, maxWidth: 900 }}>
+      {head('RetainPDF 译文', library?.kind === 'ok' ? <span style={mutedStyle}>{library.pages.length} 本已翻译</span> : null)}
+      {failed !== null && <p style={{ ...mutedStyle, color: '#c25e5e' }}>{failed}</p>}
+      {library !== null && library.kind === 'not-found' && (
+        <div style={cardStyle}>
+          <p style={titleStyle}>没有找到 RetainPDF 数据目录</p>
+          <p style={{ ...mutedStyle, margin: '0 0 8px' }}>
+            装好 <a href="https://github.com/wxyhgk/retain-pdf" target="_blank" rel="noreferrer" style={{ color: 'inherit' }}>RetainPDF</a> 并翻过至少一本书后，这里会列出译文。找过这些位置：
+          </p>
+          <ul style={{ ...monoStyle, margin: '0 0 8px', paddingLeft: 18, opacity: 0.7 }}>
+            {library.searched.map((path) => <li key={path}>{path}</li>)}
+          </ul>
+          <p style={mutedStyle}>数据目录不同就在插件设置里填 `retainpdfDataDir`。</p>
+        </div>
+      )}
+      {library !== null && library.kind === 'ok' && (
+        <>
+          <div style={{ marginBottom: 10 }}>
+            <input
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="搜书名或作业编号"
+              style={{
+                width: '100%',
+                boxSizing: 'border-box',
+                borderRadius: 8,
+                border: '1px solid rgba(127,127,127,0.4)',
+                background: 'transparent',
+                color: 'inherit',
+                padding: '5px 10px',
+                fontSize: 12,
+                outline: 'none',
+              }}
+            />
+            <div style={{ ...mutedStyle, marginTop: 6 }}>
+              {library.jobCount} 个作业 · {library.pages.length} 本有译文 · {library.dataDir}
+            </div>
+          </div>
+          {loading && pages.length === 0 && <p style={mutedStyle}>正在读取…</p>}
+          {!loading && pages.length === 0 && (
+            <p style={mutedStyle}>
+              {library.pages.length === 0
+                ? '这个数据目录里还没有翻译完成的书。在 RetainPDF 里翻一本，再回来点刷新。'
+                : '没有匹配的书名。'}
+            </p>
+          )}
+          {pages.map((page) => (
+            <div
+              key={page.jobId}
+              onClick={() => openDocument(page)}
+              style={{ display: 'flex', alignItems: 'baseline', gap: 8, padding: '5px 0', borderTop: '1px solid rgba(127,127,127,0.12)', cursor: 'pointer' }}
+            >
+              <span style={{ minWidth: 0, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={page.title}>
+                {page.title}
+              </span>
+              <span style={{ ...mutedStyle, whiteSpace: 'nowrap' }}>
+                {(page.bytes / 1024 / 1024).toFixed(1)} MB · {page.modifiedAt.slice(0, 10)}
+              </span>
+            </div>
+          ))}
+        </>
+      )}
+      {loading && library === null && <p style={mutedStyle}>正在扫描 RetainPDF 数据目录…</p>}
+    </div>
+  )
 }
 
 function PanelIcon(props: { size?: number } = {}) {
@@ -2960,7 +3216,7 @@ function MathModelPanel(props: PanelProps) {
       </span>
     ) : null
 
-  const VIEW_LABEL: Record<ViewId, string> = { files: '文件', pipeline: '流水线', research: '研究', lab: '实验', figures: '图表库', overview: '总览' }
+  const VIEW_LABEL: Record<ViewId, string> = { files: '文件', pipeline: '流水线', research: '研究', lab: '实验', figures: '图表库', retain: '译文', overview: '总览' }
   // 右栏是窄列：第一行放标题与赛道，第二行放该赛道的等分视图条。
   // 宽度 < 420 时阶段条整行不渲染——总览里有同一份信息，窄列里挤成两行反而更难读。
   const showStageStrip = stageStrip !== null && (rootWidth === 0 || rootWidth >= 420)
@@ -3045,6 +3301,10 @@ function MathModelPanel(props: PanelProps) {
         onReplan={props.api.replanFigure}
       />
     )
+  } else if (view === 'retain') {
+    // 译文页是独立数据源（磁盘上的 RetainPDF 产物），与当前项目无关：
+    // 没初始化项目、没绑工作区时照样能读英文文献。
+    body = <RetainPanel api={props.api.retain} />
   } else if (view === 'pipeline') {
     body = pipeline === null ? <div style={{ padding: 24, fontSize: 13, opacity: 0.6 }}>正在读取流水线…</div> : <PipelinePanel model={pipeline} api={props.api} />
   } else if (view === 'research') {
@@ -3286,6 +3546,21 @@ export async function apply(outer: PanelContext): Promise<() => Promise<void>> {
       lab: () => projectCall((callBound) => loadLabModel(callBound)),
       explorer,
       passScore: () => settings.passScore,
+      /**
+       * RetainPDF 译文：直读磁盘上的产物，不需要它的后端在跑。
+       * 数据目录由宿主按配置 → run/backend.json → 默认位置依次探测。
+       */
+      retain: {
+        load: async (signal?: AbortSignal) => {
+          const result = await callRemote<{ dataDir: string | null; searched: string[]; pages: RetainPage[]; jobCount: number }>(ctx.remote, 'retainPdfLibrary', [{}], signal)
+          if (result.dataDir === null) return { kind: 'not-found', searched: result.searched }
+          return { kind: 'ok', dataDir: result.dataDir, pages: result.pages, jobCount: result.jobCount }
+        },
+        read: async (path: string, signal?: AbortSignal) => {
+          const result = await callRemote<{ base64: string }>(ctx.remote, 'retainPdfFile', [{ path }], signal)
+          return decodeBase64(result.base64)
+        },
+      },
       /**
        * 一次「探测 → 预填 → 确认」，取代原来的四连 window.prompt。
        * 探测出的引擎、语言、标题已经填在表单里，用户通常直接点确定就能建好骨架。

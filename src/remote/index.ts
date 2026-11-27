@@ -5,6 +5,7 @@ import { MathModelError } from '../errors.js'
 import { probeWorkspace } from '../probe.js'
 import { RESEARCH_DEFAULTS, researchOptions, type ResearchOptions, type ToolOptions } from '../tools/shared.js'
 import { createWorkspaceFile, deleteWorkspaceFile, readWorkspaceText, renameWorkspaceFile, writeWorkspaceText } from './files.js'
+import { listRetainPdfLibrary, readRetainPdfFile } from '../retainpdf.js'
 import { continueTranslation } from './translate.js'
 import { runReview, reviewFixTasks } from './review.js'
 import { replanFigure } from './figure.js'
@@ -169,6 +170,34 @@ export class MathModelRemote extends TypertRemoteService {
   @Remote
   figureReplan(projectDir: string, path: string, instruction: string, signal: AbortSignal): Promise<unknown> {
     return this.fileOperation((current) => replanFigure(this.ctx, projectDir, path, instruction, current), signal)
+  }
+
+  /**
+   * RetainPDF 书库：列出所有已翻译的书（作业）与它们的译文 PDF。
+   * 不依赖 RetainPDF 后端进程——产物就在盘上（见 src/retainpdf.ts）。
+   * @param input - retainpdfDataDir 可覆盖数据目录；省略则按约定位置探测。
+   */
+  @Remote
+  retainPdfLibrary(input: unknown, signal: AbortSignal): Promise<unknown> {
+    const options = objectInput(input)
+    const dataDir = typeof options.retainpdfDataDir === 'string' ? options.retainpdfDataDir : undefined
+    return this.fileOperation((current) => listRetainPdfLibrary({ dataDir }, current), signal)
+  }
+
+  /** 读一份 RetainPDF 的译文或原文 PDF（字节由面板自己渲染，不走浏览器 HTTP）。 */
+  @Remote
+  retainPdfFile(input: unknown, signal: AbortSignal): Promise<unknown> {
+    const options = objectInput(input)
+    const path = options.path
+    if (typeof path !== 'string') {
+      throw new RemoteError('mathmodel/invalid-args', 'path 必须是字符串', { violations: ['path 必须是字符串'] })
+    }
+    const dataDir = typeof options.retainpdfDataDir === 'string' ? options.retainpdfDataDir : undefined
+    return this.fileOperation(async (current) => {
+      const file = await readRetainPdfFile({ dataDir }, path, current)
+      // 字节走 base64：Remote 的 JSON 线格式不传裸二进制。
+      return { path: file.path, name: file.name, base64: Buffer.from(file.bytes).toString('base64') }
+    }, signal)
   }
 
   @Remote

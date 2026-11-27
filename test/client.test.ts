@@ -124,6 +124,7 @@ test('client descriptor 覆盖全部面板端点', async () => {
     'experimentBoard', 'planExperiments', 'bindExperiment', 'stepExperiment', 'experimentNotes', 'reopenExperiment',
     'translateWorkspace', 'translateContinue', 'figureReplan',
     'readText', 'writeText', 'createFile', 'deleteFile', 'renameFile',
+    'retainPdfLibrary', 'retainPdfFile',
   ]) {
     assert.ok(methods.includes(required), `descriptor 缺端点 ${required}`)
   }
@@ -352,13 +353,15 @@ test('赛道决定视图集合：竞赛四页、科研六页，交集顺序稳�
   const { VIEWS_BY_TRACK, trackOfKind, kindOfTrack, viewsForTrack } = await import('../client/panel.js')
   const contest = viewsForTrack('contest')
   const research = viewsForTrack('research')
-  assert.deepEqual(contest, ['files', 'pipeline', 'figures', 'overview'])
-  assert.deepEqual(research, ['files', 'pipeline', 'research', 'lab', 'figures', 'overview'])
+  assert.deepEqual(contest, ['files', 'pipeline', 'figures', 'retain', 'overview'])
+  assert.deepEqual(research, ['files', 'pipeline', 'research', 'lab', 'figures', 'retain', 'overview'])
+  // 译文页两个赛道都有：竞赛读英文赛题、科研读英文文献，是同一件事。
+  assert.ok(contest.includes('retain') && research.includes('retain'), '译文页应当两个赛道都有')
   // 竞赛侧不该出现只有科研工具链支撑的两页。
   assert.ok(!contest.includes('research'), '竞赛视图不该含「研究」页')
   assert.ok(!contest.includes('lab'), '竞赛视图不该含「实验」页')
   // 两边的公共页顺序一致，切赛道时页签不会跳位。
-  const shared = (list: string[]) => list.filter((name) => name === 'files' || name === 'pipeline' || name === 'figures' || name === 'overview')
+  const shared = (list: string[]) => list.filter((name) => name === 'files' || name === 'pipeline' || name === 'figures' || name === 'retain' || name === 'overview')
   assert.deepEqual(shared(contest), shared(research))
   // 常量表与函数视图同源，防止两处各写一份慢慢跑偏。
   assert.deepEqual(VIEWS_BY_TRACK.contest, contest)
