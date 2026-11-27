@@ -14,7 +14,7 @@
 | 形态 | 单包 bundle（函数式 `apply` + `inject = ['tools']`） | 工具共用一套登记/检查内核与适配器，没有可替换的提供方 |
 | 档位 | M | 多工具 + 配置 + 随包数据，单包足够 |
 | 包名 | `dsh-mathmodel` | 匹配 `(scope/)?dsh-[a-z0-9-]+`；npm 查询 404，未被占用 |
-| 版本 | `0.6.0` | 0.1.x–0.4.0 工具/翻译/文献/文件面板见第 13 节；0.5.0 增加工作流、审批门与审稿循环；0.6.0 把面板改成操作主体，新增 owner-only Remote 直连、文件直改与宿主模型独立生成 |
+| 版本 | `0.6.1` | 0.1.x–0.4.0 工具/翻译/文献/文件面板见第 13 节；0.5.0 增加工作流、审批门与审稿循环；0.6.0 把面板改成操作主体，新增 owner-only Remote 直连、文件直改与宿主模型独立生成；0.6.1 修客户端产物语法不合法导致面板不出现 |
 | `engines.dsh` | `>=0.2.2-rc.5 <0.3.0-0` | 本机 dsh 为预发布版本；严格 semver 下只有含同版本组预发布元的范围才覆盖它。待 G6 冷装实证 |
 | 拆包 | 不拆 | 官方明令"不要预防性拆分"；翻译与文献复用适配器与检查框架，没有需要独立演进的角色 |
 
@@ -602,7 +602,9 @@ dsh --profile __PROFILE__
 | G4 三轮（0.1.2） | 通过 | 临时 profile 用 tarball 安装 0.1.2，探针在宿主 `ToolsService` 里确认四个 `mma_*` 注册（33 个工具）；行为探针实测：Typst 项目里全角数字 `０．１４７９` 不再报 `VALUE_MISSING`、摘要里的全角数字不再报 `ABSTRACT_NO_VALUE`、被删掉的章节文件报 `INCLUDE_MISSING`；LaTeX 项目里找不到的 `\ref` 报 `LABEL_UNRESOLVED`、已定义的 `\label` 不报；Markdown 项目里带空格的图片路径 `figures/a b.png` 零问题；登记表里放 `null` 条目时返回 `MathModelError` / `MMA_INVALID_PROJECT` 而不是 `TypeError`。验证用的 profile、探针与 tarball 已删除 |
 | G2 二轮（0.5.0） | 通过 | `pnpm test` 73 个用例全绿（新增工作流状态机/审批门/科研六步映射、审稿校验/趋势/轮数上限、九工具注册与参数说明）；`pnpm run typecheck` 宿主与客户端两套 tsconfig 均 0 错误；客户端 bundle 契约测试通过 |
 | G2 三轮（0.6.0） | 通过 | `pnpm test` 91 个用例全绿：Remote 端点、owner 限制、descriptor/宿主签名一致性、路径安全、原子写、trash、重命名、模型流、翻译写回、审稿登记、图表执行回滚；`pnpm run typecheck` 宿主/客户端/测试三套 tsconfig 均 0 错误 |
-| 0.6.0 桌面验收 | 待做 | 安装进 desktop profile 并重启，验证 `$mount`、文件保存、宿主模型生成不创建会话 |
+| 0.6.0 桌面验收 | 失败 → 0.6.1 修复 | 装进 desktop profile 并重启后，左侧栏没有「数模论文」入口。根因不在 slot 契约：`node --check lib/client.js` 报 `Unexpected token ')'`——打包脚本改双段 wrapper 时 footer 从 `'}});'` 写成 `'});'`，少闭合 `load({` 的对象字面量，宿主按 `<script>` 解析整份产物直接失败，factory 从未登记，`apply` 没跑，全程静默。契约其余部分逐项核对无误：`main`/`sidebar.panellist` 与宿主 slot 目录一致，六个注入服务名均为宿主真实服务，`react`/`zod` 都在基座模块表内，`ctx.remote.$mount` 是 dsh-api-gateway 客户端 API |
+| G2 四轮（0.6.1） | 通过 | 产物 `node --check` 通过；用桩 `ctx` 物化 bundle，`apply` 解析成功并登记 `main`(key=mathmodel) 与 `sidebar.panellist`(id=mathmodel, order=20, label=数模论文)；`pnpm test` 91 个用例全绿 |
+| 0.6.1 桌面验收 | 待做 | 装进 desktop profile 并重启，确认入口出现后，验证 `$mount`、文件保存、宿主模型生成不创建会话 |
 
 未做：模型在对话里主动调用工具。测试 profile 没有模型密钥，改为用探针在宿主里直接调用工具，走的是与 agent 循环相同的 `ToolsService.execute`。
 
@@ -622,7 +624,18 @@ dsh --profile __PROFILE__
 
 ## 13. 版本变更记录
 
-### 0.6.0（当前）
+### 0.6.1（当前）
+
+**修一个静默故障**：0.6.0 的桌面面板入口从未出现过，因为浏览器半侧产物根本没法解析。
+
+| 变更 | 内容 |
+|---|---|
+| 打包 footer | `scripts/build-client.mjs` 写 `'}});\n'`：`load({id, factory:require=>{` 开了 `(` + 对象 `{` + 函数体 `{` 三层，收尾要两个 `}`。0.6.0 改双段 wrapper 时写成 `'});\n'`，产物末尾少一个 `}`，宿主 `<script>` 解析失败 → factory 不登记 → `apply` 不执行 → 侧栏无入口且无可见报错 |
+| 构建自检 | 写出产物后立刻 `node --check lib/client.js`，语法不过直接失败退出，不再产出可安装的空壳 |
+| 测试契约 | `test/client.test.ts` 原先把错误的 `'});'` 写进断言，所以 91 用例全绿也照样装不出面板；改为正确尾部并加 `new Script(bundle)` 真实解析断言 |
+| 宿主契约核对 | 顺带确认：`dsh.client.inject` 语义是「客户端包行依赖边」而非模块标识符，填 `react`/`zod` 目前被宿主静默忽略（无害但语义错，非基线依赖应写 `dsh.client.external`）；slot 与注入服务名均无问题 |
+
+### 0.6.0
 
 **新增能力**：面板从「只读状态 + AI 提示词入口」改成主要操作界面。用户明确要求各种操作直接在面板完成，AI 只作为辅助；为此新增浏览器到宿主的 owner-only Remote 通道。
 

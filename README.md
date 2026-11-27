@@ -25,9 +25,9 @@
 
 在 dsh `0.2.2-rc.5` 上实测：从 GitHub 按 commit 冷装，经 `allowBuilds` 授权后构建成功；工具在宿主工具表中注册并可调用；参数错误与未初始化错误在工具结果里保留了 `name` 与 `code`。0.1.x 的三轮实测记录见 [design.md](design.md) 第 11 节。
 
-0.2.0 新增翻译与文献；0.3.0 新增桌面面板；0.4.0 扩成文件总管；0.5.0 参考 Modex 增加工作流流水线、审批门与对抗审稿循环。0.6.0 把面板改造成操作主体：新增 owner-only Remote 端点、文件直改与安全备份、宿主当前模型独立生成，翻译/审稿/重绘不再打开会话。91 个用例覆盖 Remote 端点、descriptor 一致性、路径安全、原子写、删除备份、重命名、模型流式调用、翻译写回、审稿登记、图表执行回滚、既有九工具与客户端 bundle 契约，`pnpm test` 全绿。
+0.2.0 新增翻译与文献；0.3.0 新增桌面面板；0.4.0 扩成文件总管；0.5.0 参考 Modex 增加工作流流水线、审批门与对抗审稿循环。0.6.0 把面板改造成操作主体：新增 owner-only Remote 端点、文件直改与安全备份、宿主当前模型独立生成，翻译/审稿/重绘不再打开会话；0.6.1 修 0.6.0 打包脚本少写一个 `}` 导致 `lib/client.js` 语法不合法、面板入口不出现的问题。91 个用例覆盖 Remote 端点、descriptor 一致性、路径安全、原子写、删除备份、重命名、模型流式调用、翻译写回、审稿登记、图表执行回滚、既有九工具与客户端 bundle 契约（含产物语法自检），`pnpm test` 全绿。
 
-桌面端验收项：安装 0.6.0 并重启 dsh，验证面板 Remote 挂载、文件保存、宿主模型生成不创建会话。
+桌面端验收项：安装 0.6.1 并重启 dsh，验证左侧栏出现「数模论文」入口、面板 Remote 挂载、文件保存、宿主模型生成不创建会话。
 
 ## 九个工具
 
@@ -120,7 +120,7 @@
 ## 安装
 
 ```sh
-dsh plugin --profile __PROFILE__ add github:__OWNER__/dsh-mathmodel#v0.6.0
+dsh plugin --profile __PROFILE__ add github:__OWNER__/dsh-mathmodel#v0.6.1
 ```
 
 从 GitHub 安装拉的是源码。首次 `add` 会因为 pnpm 不允许运行构建脚本而失败，`dsh` 会指出修法：
@@ -140,7 +140,7 @@ allowBuilds:
 
 | 方式 | 命令 | 说明 |
 |---|---|---|
-| tarball | `pnpm pack`，再 `dsh plugin --profile __PROFILE__ add ./dsh-mathmodel-0.6.0.tgz` | 不需要授权构建，与 GitHub 安装的形态一致 |
+| tarball | `pnpm pack`，再 `dsh plugin --profile __PROFILE__ add ./dsh-mathmodel-0.6.1.tgz` | 不需要授权构建，与 GitHub 安装的形态一致 |
 | 本地目录 | `dsh plugin --profile __PROFILE__ add ./dsh-mathmodel` | 链接方式，本包会从自己目录解析依赖而不是宿主的，只适合开发调试 |
 | GitHub | 见上 | 需要授权构建，发布后的正式安装方式 |
 

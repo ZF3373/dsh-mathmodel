@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { Script } from 'node:vm'
 
 // 编译产物在 .test-build/test/ 下，仓库根要多退一级。
 
@@ -9,7 +10,9 @@ import { fileURLToPath } from 'node:url'
 test('client bundle 符合 lazy-CJS factory 格式，外部依赖只在基座模块表内', () => {
   const bundle = readFileSync(new URL('../../lib/client.js', import.meta.url), 'utf8')
   assert.ok(bundle.includes('window.__ModuleLoader__.load({id:`dsh-mathmodel`,factory:require=>{'), 'factory 头部格式不符')
-  assert.ok(bundle.trimEnd().endsWith('return __panel\n});'), 'factory 尾部格式不符')
+  assert.ok(bundle.trimEnd().endsWith('return __panel\n}});'), 'factory 尾部格式不符')
+  // 宿主把本文件当 <script> 解析：括号不配对时 factory 不登记，侧栏面板入口静默消失。
+  assert.doesNotThrow(() => new Script(bundle), 'bundle 语法不合法，宿主无法加载')
   assert.ok(bundle.includes('exports.apply'), '缺 exports.apply')
   assert.ok(bundle.includes('exports.inject'), '缺 exports.inject')
   assert.ok(bundle.includes('$mount'), '面板必须挂载 Remote contribution')

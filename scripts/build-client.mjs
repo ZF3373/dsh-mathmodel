@@ -49,9 +49,15 @@ const body = [
   `const __panel=(()=>{var module={exports:{}};var exports=module.exports;Object.defineProperty(exports,Symbol.toStringTag,{value:\`Module\`});const require=__localRequire;${panelBody}\nreturn module.exports})()`,
   'return __panel',
 ].join('\n')
-const footer = '\n});\n'
+const footer = '\n}});\n'
 
 mkdirSync(dirname(outFile), { recursive: true })
 writeFileSync(outFile, `${banner}\n${body}${footer}`)
+// 宿主按 <script> 解析本文件：语法错误 = factory 不登记 = 侧栏没有面板入口，且没有任何可见报错。
+const checked = spawnSync(process.execPath, ['--check', outFile], { stdio: 'inherit' })
+if (checked.status !== 0) {
+  console.error('build-client: lib/client.js 语法不合法，宿主无法加载面板')
+  process.exit(checked.status ?? 1)
+}
 rmSync(buildDir, { recursive: true, force: true })
 console.log(`build-client: 已写出 ${outFile}（${PACKAGE_ID}，${body.length} 字节模块体）`)
