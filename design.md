@@ -699,7 +699,7 @@ dsh --profile __PROFILE__
 
 ## 13. 版本变更记录
 
-### 0.11.0（当前）
+### 0.11.0
 
 **新增能力**：面板加一个「译文」页，直接读 [RetainPDF](https://github.com/wxyhgk/retain-pdf) 翻译好的 PDF（用户要求「直接读磁盘，作为独立页并在打开面板后可以常驻」）。
 
@@ -723,6 +723,32 @@ dsh --profile __PROFILE__
 
 **验证**：152 用例全绿（新增 7 条：目录优先顺序、书名反推、`pipeline_summary` 接回原文、`run/backend.json` 长路径剥离、路径越界的 6 种形态、字节读取、未安装时的 `RETAINPDF_NOT_FOUND`）；另跑渲染级探针 18 条断言（用本机真实的 36 本已翻译书：列出、书名、目录、点开读 PDF、blob 化、embed、返回列表；没装时的空状态；有目录但没译文；没初始化项目也能读），全通过。
 
+### 0.12.0（当前）
+
+**新增能力**：把「译文」页做成真正的阅读器（用户拿 RetainPDF 自己的对照界面来要求「参考此项目进行优化」）。核心发现是**段落级双语数据本来就躺在盘上**：RetainPDF 送翻译时留下的 `translated/page-NNN-*.json` 里，每一个 block 同时带 `source_text` 与 `translated_text`，中英天然对齐，不需要重新做句级配准。
+
+| 变更 | 内容 |
+|---|---|
+| 数据面 | `src/retainpdf.ts` 加 `readRetainPdfParagraphs()`：读同一作业的 `translated/page-*.json`，按 **数字** 排序页码（字符串序会把 page-10 排到 page-2 前面），块按 `reading_order` 排序（否则标题会跑到正文后面） |
+| 块语义 | `roleOfBlock()` 把 RetainPDF 的 `block_type`/`layout_role`/`block_class` 归成 title/heading/paragraph/caption/formula/footnote/other，面板按角色分字号；`kept` 标记「本来就不翻译」（`final_status = kept_origin` 或译文为空） |
+| 书名 | `titleFromFirstPage()`：文件名只有编号（`05`/`main`）时读第 1 页 JSON 的标题块，用中文标题当书名、英文原题作 `sourceTitle` 副行；文件名本身有意义的（`Bergstra 等 - Random Search...`）照用，不多读一次文件 |
+| 端点 | 新增 `retainPdfParagraphs` Remote（继承同一套路径白名单校验），descriptor 同步登记 |
+| 阅读视图 | `RetainMode = bilingual | translated | source`，对应 RetainPDF 自己那三颗胶囊。`bilingual` 用段落渲染，`translated`/`source` 用 `<embed>` 看排版成品 |
+| 响应式 | 容器 ≥620px 时英文左、中文右两列；窄时译文在上、英文压暗垫在下——右栏多数时候几百像素，两列会把两边挤成细缝 |
+| 字号 | 三档（0.88 / 1 / 1.16）存 localStorage；PDF 视图下隐藏（缩放由阅读器管） |
+| 版本 | 0.11.1 → 0.12.0 |
+
+**关键取舍**：
+
+- **不读 `md/full.md`，读 `translated/page-*.json`**。前者是 Markdown 版全文，但**只有原文**（图片引用还指向 `md/images/`，右栏里还得转 data URL）；后者每块自带双语，是唯一能直接做对照的来源。
+- **不在宿主侧做「原文/译文对齐」**。看着像要做的事，实际上是 RetainPDF 已经做完的事——它按 bbox 与阅读顺序切好块、逐块送翻译。我们要做的只是把两个字段摆在一起。
+- **两列 vs 单列按实测宽度切，不按窗口宽度**。右栏可拖、可浮窗，窗口宽度跟面板宽度没关系；沿用文件页已有的 `useWidth` + `ResizeObserver`。
+- **PDF 只在切到 PDF 视图时才读字节**。一本最大 10MB，纯对照阅读没必要为它传一次二进制。
+- **面板里那条 PDF 工具栏不归我们管**。它是 Chromium 内置阅读器的 UI，`#toolbar=0` 只有 Adobe 系查看器认，现代 Chrome 明确忽略。要彻底去掉只能自己引 pdf.js 重写渲染，量级完全不同——所以给了「新窗口」逃逸口，而不是假装能定制。
+- **单页 JSON 坏掉只跳过那一页**。整本书打不开是最差的失败模式；解析失败的页 `continue`，其余照常。
+- **`useWidth` 的 effect 依赖从 `[]` 改成 `[attach]`，这是探针抓出来的真 bug**。原来 ref 在挂载时读一次 `ref.current` 就绑上 `ResizeObserver`；译文页的 ref 在列表态与阅读态是两个不同的根元素，而 `ref.current` 的变化**不会触发渲染**，effect 只依赖 `[]` 就永远绑在第一个元素上。后果不是报错，而是宽度恒为 0、两列对照**永远不生效**——静默降级成单列，看代码完全正常。修法是让调用方把「当前处于哪一支」传进来当依赖，换支时重新量一次。文件页的 ref 一直挂在自己的根上，所以它从来没暴露这个问题。
+
+**验证**：170 用例全绿（新增 18 条：逐页读取与 `reading_order` 排序、页码数字排序、公式 `kept`、空块与坏 JSON 跳过、无逐页译文报 `RETAINPDF_NO_BLOCKS`、JSON 路径同样被白名单挡住、`pageCount`、编号文件名用标题块、两列/单列布局、`kept` 只渲染一份、角色字号单调、三档因子递增、每个角色样式完整、两列阈值边界、与文件页阈值的大小关系）；另跑渲染级探针 **20 条断言**（真跑组件树：列表态根容器、内部滚动区、中英双行书名、仅 PDF/页数标记、三颗胶囊、两列与单列取向、公式只出现一次、统计行、`embed` 的 `flex:1 + minHeight:0`、原文缺失时胶囊置灰、blob 回收）；另用本机**真实的 36 本已翻译书**跑了一遍端到端：书名全部换成中文真题、最厚的一本 67 页 1055 段读出（角色分布 paragraph 707 / formula 326 / title 22，`kept` 330），双语样本对齐正确；`check:built` 一致。
 ### 0.10.0
 
 **新增能力**：参考 [Agentero](https://github.com/poco-ai/Agentero) 的 dsh 插件（`poco-ai/agentero-dsh-plugin`）优化面板的几处基础做法。挑的是它验证过的、我们确实欠缺的部分，没有照搬它的 UI 体系。

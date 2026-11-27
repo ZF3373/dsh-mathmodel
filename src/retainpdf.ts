@@ -44,8 +44,10 @@ const MAX_PAGES = 400
 export type RetainPdfPage = {
   /** 作业编号，同时是面板里的稳定标识。 */
   jobId: string
-  /** 书名：从译文文件名推出来，拿不到就是作业编号。 */
+  /** 书名：优先用第 1 页 JSON 里的标题块，其次从译文文件名推，最后退回作业编号。 */
   title: string
+  /** 英文原题；只有书名来自标题块时才有，列在中文名下面做区分。 */
+  sourceTitle: string | null
   /** 译文 PDF 的绝对路径（已剥离 Windows 长路径前缀）。 */
   translatedPath: string
   /** 原文 PDF 的绝对路径；复用 OCR 的作业靠 pipeline_summary 找回来，找不到就是 null。 */
@@ -55,6 +57,11 @@ export type RetainPdfPage = {
   modifiedAt: string
   /** 译文 Markdown 是否存在（translated/*.md 或 md/full.md），有就在面板里可以直接看文字版。 */
   hasMarkdown: boolean
+  /**
+   * 逐页译文 JSON 的页数（translated/page-NNN-*.json）。
+   * 0 表示这次作业没留下逐段数据，面板只能退化成「看 PDF」，没有双语对照。
+   */
+  pageCount: number
 }
 
 export type RetainPdfLibrary = {
@@ -156,11 +163,66 @@ async function hasMarkdown(jobRoot: string, signal?: AbortSignal): Promise<boole
   }
 }
 
+/**
+ * 逐页译文 JSON：`translated/page-001-deepseek.json`。
+ *
+ * 这些文件是 RetainPDF 送翻译时留下的中间产物，每页一份，每份是一个 block 数组，
+ * 每个 block 同时带着 `source_text` 与 `translated_text`——段落级的中英对照本来
+ * 就现成地躺在盘上，不需要重新对齐。
+ *
+ * 文件名里的 provider 段不固定（deepseek / 别的），所以只按 `page-<数字>` 前缀认，
+ * 按数字排序；排序必须用数字，字符串序会把 page-10 排到 page-2 前面。
+ */
+async function translatedPageFiles(jobRoot: string, signal?: AbortSignal): Promise<Array<{ index: number; path: string }>> {
+  try {
+    signal?.throwIfAborted()
+    const dir = join(jobRoot, 'translated')
+    const entries = await readdir(dir)
+    return entries
+      .map((name) => ({ name, match: /^page-(\d+).*\.json$/i.exec(name) }))
+      .filter((item) => item.match !== null)
+      .map((item) => ({ path: join(dir, item.name), index: Number(item.match?.[1] ?? 0) }))
+      .sort((a, b) => a.index - b.index)
+  } catch {
+    return []
+  }
+}
+
 /** 从 `xxx-translated.pdf` 取书名；不是这个后缀就返回 null。 */
 function titleOfTranslated(name: string): string | null {
   if (!name.toLowerCase().endsWith(TRANSLATED_SUFFIX)) return null
   const title = name.slice(0, name.length - TRANSLATED_SUFFIX.length).trim()
   return title.length === 0 ? null : title
+}
+
+/**
+ * 文件名当书名够不够用。`05-translated.pdf`、`main-translated.pdf` 这种只有编号或
+ * 短代号，列在面板里等于没名字，这时值得再花一次读 JSON 的代价去换真标题。
+ */
+function weakTitle(title: string): boolean {
+  return /^[0-9A-Za-z_-]{0,12}$/.test(title)
+}
+
+/** 第 1 页 JSON 里的标题块。RetainPDF 把文档标题单独标成 title，中英都有。 */
+async function titleFromFirstPage(jobRoot: string, signal?: AbortSignal): Promise<{ zh: string; en: string } | null> {
+  const first = (await translatedPageFiles(jobRoot, signal))[0]
+  if (first === undefined) return null
+  try {
+    signal?.throwIfAborted()
+    const parsed: unknown = JSON.parse(await readFile(first.path, 'utf8'))
+    if (!Array.isArray(parsed)) return null
+    const block = (parsed as Record<string, unknown>[]).find(
+      (item) => item !== null && typeof item === 'object'
+        && (item.block_class === 'title' || item.layout_role === 'title' || item.block_type === 'title'),
+    )
+    if (block === undefined) return null
+    const zh = typeof block.translated_text === 'string' ? block.translated_text.trim() : ''
+    const en = typeof block.source_text === 'string' ? block.source_text.trim() : ''
+    if (zh.length === 0 && en.length === 0) return null
+    return { zh, en }
+  } catch {
+    return null
+  }
 }
 
 async function readJob(jobId: string, dataDir: string, signal?: AbortSignal): Promise<RetainPdfPage | null> {
@@ -186,14 +248,21 @@ async function readJob(jobId: string, dataDir: string, signal?: AbortSignal): Pr
   if (info.size === 0) return null
 
   const source = (await sourceFromOwnDir(jobRoot, signal)) ?? (await sourceFromPipelineSummary(jobRoot, signal))
+  const fileTitle = titleOfTranslated(translated) ?? jobId
+  const pageFiles = await translatedPageFiles(jobRoot, signal)
+  // 文件名只有编号（05 / main）时，第 1 页 JSON 里的标题块才是真正的书名。
+  const better = weakTitle(fileTitle) ? await titleFromFirstPage(jobRoot, signal) : null
   return {
     jobId,
-    title: titleOfTranslated(translated) ?? jobId,
+    title: better?.zh !== undefined && better.zh.length > 0 ? better.zh : fileTitle,
+    /** 英文原题；面板在中文名下面用灰色小字标出来，省得两份文件叫同名的中文搞混。 */
+    sourceTitle: better?.en !== undefined && better.en.length > 0 ? better.en : null,
     translatedPath,
     sourcePath: source,
     bytes: info.size,
     modifiedAt: info.mtime.toISOString(),
     hasMarkdown: await hasMarkdown(jobRoot, signal),
+    pageCount: pageFiles.length,
   }
 }
 
@@ -291,5 +360,127 @@ export async function readRetainPdfFile(
     return { path: resolved.path, name: `${jobId}/${basename(resolved.path)}`, bytes: new Uint8Array(data) }
   } catch (error) {
     throw toIoError(error, '读取 RetainPDF 文件', resolved.path)
+  }
+}
+// ── 段落级双语对照 ──────────────────────────────────────────────────────────
+
+/** 一个段的角色，决定面板里用什么字号与样式。 */
+export type RetainPdfBlockRole = 'title' | 'heading' | 'paragraph' | 'caption' | 'formula' | 'footnote' | 'other'
+
+export type RetainPdfBlock = {
+  role: RetainPdfBlockRole
+  /** 英文原文；公式块里是 LaTeX。 */
+  source: string
+  /** 中文译文；`kept` 为 true 表示这一块本来就不翻译（公式、编号），看 source。 */
+  translated: string
+  /** RetainPDF 判定这一块保留原文（公式等），面板据此只显示一份。 */
+  kept: boolean
+}
+
+export type RetainPdfPageBlocks = {
+  /** 1 起的页码，与 PDF 的页序一致，用来跳转。 */
+  page: number
+  blocks: RetainPdfBlock[]
+}
+
+export type RetainPdfParagraphs = {
+  jobId: string
+  title: string
+  pages: RetainPdfPageBlocks[]
+  /** 总段落数，面板显示「共 N 段」。 */
+  blockCount: number
+  /** 有排版内容但被截断时置位（超大书），面板提示只读了前若干页。 */
+  truncated: boolean
+}
+
+/** 面板里一次最多渲染这么多段：再多浏览器排版会卡，且用户也不会一次读完一本书。 */
+const MAX_BLOCKS = 4000
+/** 单块文本上限，防止某一页的 OCR 结果异常巨大把面板拖住。 */
+const MAX_BLOCK_CHARS = 6000
+
+function roleOfBlock(block: Record<string, unknown>): RetainPdfBlockRole {
+  const type = typeof block.block_type === 'string' ? block.block_type : ''
+  const layout = typeof block.layout_role === 'string' ? block.layout_role : ''
+  const klass = typeof block.block_class === 'string' ? block.block_class : ''
+  if (type === 'formula') return 'formula'
+  if (layout === 'title' || klass === 'title') return 'title'
+  if (layout === 'heading' || klass === 'heading') return 'heading'
+  if (layout === 'caption' || klass === 'caption') return 'caption'
+  if (layout === 'footnote' || klass === 'footnote') return 'footnote'
+  if (layout === 'paragraph' || klass === 'body' || klass === 'paragraph') return 'paragraph'
+  return 'other'
+}
+
+function trimBlock(value: unknown): string {
+  if (typeof value !== 'string') return ''
+  const text = value.trim()
+  return text.length > MAX_BLOCK_CHARS ? `${text.slice(0, MAX_BLOCK_CHARS)}…` : text
+}
+
+/**
+ * 读出整本书的段落级双语对照。
+ *
+ * 用 `translated/page-*.json` 而不是 `md/full.md`：前者每一块都同时带原文与译文，
+ * 后者只有原文的 Markdown（图片引用也指向 md/images，右栏里还得转成 data URL）。
+ *
+ * 调用方把译文 PDF 的绝对路径传进来，这里先走和读 PDF 完全相同的白名单校验，
+ * 再从「同一作业」的 translated/ 目录取 JSON——路径依然钉在数据目录里。
+ */
+export async function readRetainPdfParagraphs(
+  options: { dataDir?: string | undefined; home?: string | undefined; defaults?: readonly string[] },
+  rawPath: string,
+  signal?: AbortSignal,
+): Promise<RetainPdfParagraphs> {
+  const resolved = await resolveRetainPdfFile(options, rawPath, signal)
+  const jobRoot = dirname(dirname(resolved.path))
+  const jobId = basename(jobRoot)
+  const files = await translatedPageFiles(jobRoot, signal)
+  if (files.length === 0) {
+    throw new RemoteError('mathmodel/failed', '这本书没有逐页译文，只能看 PDF', { code: 'RETAINPDF_NO_BLOCKS' })
+  }
+  const pages: RetainPdfPageBlocks[] = []
+  let blockCount = 0
+  let truncated = false
+  for (const file of files) {
+    signal?.throwIfAborted()
+    if (blockCount >= MAX_BLOCKS) {
+      truncated = true
+      break
+    }
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(await readFile(file.path, 'utf8'))
+    } catch {
+      // 单页 JSON 坏掉不该让整本书打不开：跳过这一页继续。
+      continue
+    }
+    if (!Array.isArray(parsed)) continue
+    const ordered = (parsed as Record<string, unknown>[])
+      .filter((block) => typeof block === 'object' && block !== null)
+      .sort((a, b) => Number(a.reading_order ?? 0) - Number(b.reading_order ?? 0))
+    const blocks: RetainPdfBlock[] = []
+    for (const block of ordered) {
+      const source = trimBlock(block.source_text)
+      const translated = trimBlock(block.translated_text)
+      if (source.length === 0 && translated.length === 0) continue
+      const status = typeof block.final_status === 'string' ? block.final_status : ''
+      blocks.push({ role: roleOfBlock(block), source, translated, kept: translated.length === 0 || status === 'kept_origin' })
+      blockCount += 1
+      if (blockCount >= MAX_BLOCKS) {
+        truncated = true
+        break
+      }
+    }
+    if (blocks.length > 0) pages.push({ page: file.index, blocks })
+  }
+  if (pages.length === 0) {
+    throw new RemoteError('mathmodel/failed', '这本书的逐页译文是空的，只能看 PDF', { code: 'RETAINPDF_NO_BLOCKS' })
+  }
+  return {
+    jobId,
+    title: basename(resolved.path).replace(TRANSLATED_SUFFIX, ''),
+    pages,
+    blockCount,
+    truncated,
   }
 }

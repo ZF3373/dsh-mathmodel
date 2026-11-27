@@ -5,7 +5,7 @@ import { MathModelError } from '../errors.js'
 import { probeWorkspace } from '../probe.js'
 import { RESEARCH_DEFAULTS, researchOptions, type ResearchOptions, type ToolOptions } from '../tools/shared.js'
 import { createWorkspaceFile, deleteWorkspaceFile, readWorkspaceText, renameWorkspaceFile, writeWorkspaceText } from './files.js'
-import { listRetainPdfLibrary, readRetainPdfFile } from '../retainpdf.js'
+import { listRetainPdfLibrary, readRetainPdfFile, readRetainPdfParagraphs } from '../retainpdf.js'
 import { continueTranslation } from './translate.js'
 import { runReview, reviewFixTasks } from './review.js'
 import { replanFigure } from './figure.js'
@@ -200,10 +200,24 @@ export class MathModelRemote extends TypertRemoteService {
     }, signal)
   }
 
+  /**
+   * 段落级双语对照：读同一作业的 `translated/page-*.json`，每段同时带原文与译文。
+   * 面板用它做「对照」视图——比左右两个 PDF 更能对齐，也不用同时装两个 PDF 阅读器。
+   */
+  @Remote
+  retainPdfParagraphs(input: unknown, signal: AbortSignal): Promise<unknown> {
+    const options = objectInput(input)
+    const path = options.path
+    if (typeof path !== 'string') {
+      throw new RemoteError('mathmodel/invalid-args', 'path 必须是字符串', { violations: ['path 必须是字符串'] })
+    }
+    const dataDir = typeof options.retainpdfDataDir === 'string' ? options.retainpdfDataDir : undefined
+    return this.fileOperation((current) => readRetainPdfParagraphs({ dataDir }, path, current), signal)
+  }
+
   @Remote
   readText(projectDir: string, path: string, signal: AbortSignal): Promise<unknown> {
-    return this.fileOperation((current) => readWorkspaceText(projectDir, path, current), signal)
-  }
+    return this.fileOperation((current) => readWorkspaceText(projectDir, path, current), signal)  }
 
   @Remote
   writeText(projectDir: string, path: string, content: string, signal: AbortSignal): Promise<unknown> {

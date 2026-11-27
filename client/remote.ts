@@ -80,6 +80,7 @@ export const MATHMODEL_REMOTE: TypertRemoteContribution = {
     // 0.11.0：RetainPDF 译文直读（不依赖它的后端进程）
     endpoint('retainPdfLibrary', [input()]),
     endpoint('retainPdfFile', [input()]),
+    endpoint('retainPdfParagraphs', [input()]),
   ],
 }
 

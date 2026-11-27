@@ -38,7 +38,7 @@ import { MathModelError } from '../errors.js';
 import { probeWorkspace } from '../probe.js';
 import { RESEARCH_DEFAULTS, researchOptions } from '../tools/shared.js';
 import { createWorkspaceFile, deleteWorkspaceFile, readWorkspaceText, renameWorkspaceFile, writeWorkspaceText } from './files.js';
-import { listRetainPdfLibrary, readRetainPdfFile } from '../retainpdf.js';
+import { listRetainPdfLibrary, readRetainPdfFile, readRetainPdfParagraphs } from '../retainpdf.js';
 import { continueTranslation } from './translate.js';
 import { runReview, reviewFixTasks } from './review.js';
 import { replanFigure } from './figure.js';
@@ -92,6 +92,7 @@ let MathModelRemote = (() => {
     let _figureReplan_decorators;
     let _retainPdfLibrary_decorators;
     let _retainPdfFile_decorators;
+    let _retainPdfParagraphs_decorators;
     let _readText_decorators;
     let _writeText_decorators;
     let _createFile_decorators;
@@ -133,6 +134,7 @@ let MathModelRemote = (() => {
             _figureReplan_decorators = [Remote];
             _retainPdfLibrary_decorators = [Remote];
             _retainPdfFile_decorators = [Remote];
+            _retainPdfParagraphs_decorators = [Remote];
             _readText_decorators = [Remote];
             _writeText_decorators = [Remote];
             _createFile_decorators = [Remote];
@@ -171,6 +173,7 @@ let MathModelRemote = (() => {
             __esDecorate(this, null, _figureReplan_decorators, { kind: "method", name: "figureReplan", static: false, private: false, access: { has: obj => "figureReplan" in obj, get: obj => obj.figureReplan }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _retainPdfLibrary_decorators, { kind: "method", name: "retainPdfLibrary", static: false, private: false, access: { has: obj => "retainPdfLibrary" in obj, get: obj => obj.retainPdfLibrary }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _retainPdfFile_decorators, { kind: "method", name: "retainPdfFile", static: false, private: false, access: { has: obj => "retainPdfFile" in obj, get: obj => obj.retainPdfFile }, metadata: _metadata }, null, _instanceExtraInitializers);
+            __esDecorate(this, null, _retainPdfParagraphs_decorators, { kind: "method", name: "retainPdfParagraphs", static: false, private: false, access: { has: obj => "retainPdfParagraphs" in obj, get: obj => obj.retainPdfParagraphs }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _readText_decorators, { kind: "method", name: "readText", static: false, private: false, access: { has: obj => "readText" in obj, get: obj => obj.readText }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _writeText_decorators, { kind: "method", name: "writeText", static: false, private: false, access: { has: obj => "writeText" in obj, get: obj => obj.writeText }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _createFile_decorators, { kind: "method", name: "createFile", static: false, private: false, access: { has: obj => "createFile" in obj, get: obj => obj.createFile }, metadata: _metadata }, null, _instanceExtraInitializers);
@@ -304,6 +307,19 @@ let MathModelRemote = (() => {
                 // 字节走 base64：Remote 的 JSON 线格式不传裸二进制。
                 return { path: file.path, name: file.name, base64: Buffer.from(file.bytes).toString('base64') };
             }, signal);
+        }
+        /**
+         * 段落级双语对照：读同一作业的 `translated/page-*.json`，每段同时带原文与译文。
+         * 面板用它做「对照」视图——比左右两个 PDF 更能对齐，也不用同时装两个 PDF 阅读器。
+         */
+        retainPdfParagraphs(input, signal) {
+            const options = objectInput(input);
+            const path = options.path;
+            if (typeof path !== 'string') {
+                throw new RemoteError('mathmodel/invalid-args', 'path 必须是字符串', { violations: ['path 必须是字符串'] });
+            }
+            const dataDir = typeof options.retainpdfDataDir === 'string' ? options.retainpdfDataDir : undefined;
+            return this.fileOperation((current) => readRetainPdfParagraphs({ dataDir }, path, current), signal);
         }
         readText(projectDir, path, signal) {
             return this.fileOperation((current) => readWorkspaceText(projectDir, path, current), signal);
