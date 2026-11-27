@@ -699,7 +699,30 @@ dsh --profile __PROFILE__
 
 ## 13. 版本变更记录
 
-### 0.9.0（当前）
+### 0.10.0（当前）
+
+**新增能力**：参考 [Agentero](https://github.com/poco-ai/Agentero) 的 dsh 插件（`poco-ai/agentero-dsh-plugin`）优化面板的几处基础做法。挑的是它验证过的、我们确实欠缺的部分，没有照搬它的 UI 体系。
+
+| 变更 | 内容 |
+|---|---|
+| 实例级状态 | 新 `createRuntime()`：一个面板实例（= 一个会话）一份 store，管 `notice` / `form` / `check` / `revision`，经 inject face 的 `hooks` 变成 `useNotice` 等 hook。替掉 `window` 上的 `mathmodel:changed/notice/form/check/error` 五个事件 |
+| 提示条 | 面板内的条（失败红、成功绿），3 秒自动消失 + 点击立即关闭。原来是常驻的绿条，不消失也不能关 |
+| keepMounted | tab 类型声明 `keepMounted: true`：切 tab、换会话、收起右栏都保留正文（懒挂载，没访问过的不提前渲染） |
+| 注册回收 | `keep()` 从「攒 disposer 列表」改成 `ctx.effect()`：注册随插件 fiber 回收，注册失败整组回滚 |
+| 刷新命令 | `tab.actions.bindCommands({ refresh })` 接上右栏自带的刷新（快捷键与菜单共用）；动作用 ref 存，绑定只做一次 |
+| 依赖选择 | 不引入 Tailwind / Radix / lucide / `tailwind-merge`（Agentero 每个 UI 包都带，并要跑 Tailwind CLI + 按前缀作用域重写 CSS 选择器）。本包产物仍然只 require `react` 与 `zod` |
+| 版本 | 0.9.0 → 0.10.0 |
+
+**关键取舍**：
+
+- **不直接用基座的 `createSnapshotStore`**。它确实存在且能做同一件事，但只能从页面模块表 require，模块一加载就要解析到它——测试与任何非浏览器环境会 `ERR_MODULE_NOT_FOUND`（改造过程中真撞上过：`pnpm test` 直接崩在 import 行）。这里需要的只是「不可变快照 + 订阅」，二十行自带，不为一个纯数据结构和基座绑死。
+- **不用基座的 `Toast`**。它 portal 到 `document.body` 居中贴底；面板在右栏窄列里时提示会跑出面板边界。Agentero 用它是因为它整屏就是一个工作台，我们的场景不同。
+- **keepMounted 的代价是内存**。正文常驻意味着切走的会话仍持有组件树；宿主对「未访问过的正文」不提前挂载，所以只有真正打开过的才会常驻。面板本身无重型对象（不上传大文件、不缓存 PDF），可接受。
+- **store 自己做而非用 immer 风格库**。`update(recipe)` 给一份浅拷贝的 draft，改完整体替换；面板的状态都是扁平的几个字段，够用。
+
+**验证**：145 用例全绿（新增：`keepMounted` 声明、inject face 的四个 hook 名、两会话 store 隔离、订阅通知与退订、`dismissNotice` 清空、三条 effect 注册及其倒序 dispose）；另跑渲染级探针 15 条断言（真跑组件树：提示自动消失与手动关闭、会话隔离、api/store 引用稳定、刷新只绑一次、缺 useTabInfo 不抛错、产物无残留 window 事件），全通过；`check:built` 一致。
+
+### 0.9.0
 
 **新增能力**：面板按赛道分成**数模竞赛**与**科研论文**两部分（用户要求「分为数模竞赛和科研论文两部分」，并选定「同一个 tab 内做赛道切换」+「有项目时跟随项目、只读」+「记住上次选择」）。
 

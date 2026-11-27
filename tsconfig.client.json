@@ -4,12 +4,17 @@
     "module": "commonjs",
     "moduleResolution": "node",
     "jsx": "react",
-    "lib": ["ES2020", "DOM"],
+    "lib": [
+      "ES2020",
+      "DOM"
+    ],
     "strict": true,
     "noEmitOnError": false,
     "skipLibCheck": true,
     "outDir": ".client-build",
     "types": []
   },
-  "include": ["client/panel.tsx"]
+  "include": [
+    "client/panel.tsx"
+  ]
 }

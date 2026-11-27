@@ -188,11 +188,19 @@ test('客户端半侧按右栏契约注册：tab 类型、正文、侧栏入口�
   const mathmodel = {
     settings: async () => ({ ok: true, value: { options: {} } }),
   }
+  // ctx.effect：注册随插件 fiber 回收。桩记录每条 effect，dispose 时倒序执行，
+  // 与 Cordis 的行为一致（注册失败会把整组回滚，测试里也要能验证这一点）。
+  const effects: Array<{ label: string | undefined; dispose: () => unknown }> = []
   const ctx = {
     get: (name: string) => {
       if (name === 'remote.mathmodel') return mathmodel
       if (name === 'remote.workspaceFiles') return undefined
       throw new Error(`unexpected service lookup: ${name}`)
+    },
+    effect: (callback: () => unknown, label?: string) => {
+      const dispose = callback()
+      effects.push({ label, dispose: typeof dispose === 'function' ? (dispose as () => unknown) : () => undefined })
+      return () => undefined
     },
     slots: {
       inject: (name: string, callback: () => unknown) => { injected.push({ name, callback }); return () => undefined },
@@ -234,10 +242,13 @@ test('客户端半侧按右栏契约注册：tab 类型、正文、侧栏入口�
   assert.ok(module.inject.includes('sidebarRightTabs'), 'inject 未声明 sidebarRightTabs')
   assert.ok(module.inject.includes('sidebarRight'), 'inject 未声明 sidebarRight')
 
-  // 1. tab 类型：id = kind = mathmodel，带引导页胶囊。
+  // 1. tab 类型：id = kind = mathmodel，带引导页胶囊，并声明 keepMounted。
   assert.ok(typeDefinition !== undefined, '没有注册右侧栏 tab 类型')
   assert.equal(typeDefinition?.id, 'mathmodel')
   assert.equal(typeDefinition?.kind, 'mathmodel')
+  // 切 tab / 换会话 / 收起右栏都保留正文：不声明的话文件树展开状态、搜索词、
+  // 已打开的多标签每次切回来都会被清空。
+  assert.equal(typeDefinition?.keepMounted, true, '缺 keepMounted：切走再切回来会丢面板状态')
   assert.equal(typeof typeDefinition?.title, 'function')
   const guide = typeDefinition?.guide as Array<Record<string, unknown>>
   assert.equal(guide.length, 1)
@@ -250,7 +261,12 @@ test('客户端半侧按右栏契约注册：tab 类型、正文、侧栏入口�
   const pane = registered.find((item) => item.name === 'sidebar.right.pane.tab')
   assert.ok(pane !== undefined, '没有注册右栏正文槽')
   assert.equal(pane?.options.key, 'mathmodel')
-  const injectFace = pane?.options.inject as (sessionId?: string) => { api: Record<string, unknown> }
+  const injectFace = pane?.options.inject as (sessionId?: string) => {
+    api: Record<string, unknown>
+    hooks: Record<string, unknown>
+    dismissNotice: () => void
+    clearCheck: () => void
+  }
   const sessionApi = injectFace('session-a').api
   assert.equal(typeof sessionApi.overview, 'function')
   // 会话绑定：explorer.session() 返回宿主派发的会话，而不是去猜主列。
@@ -264,6 +280,66 @@ test('客户端半侧按右栏契约注册：tab 类型、正文、侧栏入口�
   const rendered = (footer?.component as (props: Record<string, unknown>) => { props: { onClick: () => void } })({ wide: true })
   rendered.props.onClick()
   assert.deepEqual(opened, ['mathmodel'])
+
+  // 4. 实例状态：inject face 交出的是 store，不是全局事件总线。
+  //    两个会话各拿一份互不相干的 state——同一会话开两个分栏也不会串提示/弹窗。
+  const faceA = injectFace('session-a')
+  const faceB = injectFace('session-b')
+  assert.deepEqual(Object.keys(faceA.hooks).sort(), ['check', 'form', 'notice', 'revision'])
+  assert.notEqual(faceA.hooks.notice, faceB.hooks.notice, '两个会话必须各有自己的 store')
+  type TestState = { notice: unknown; form: unknown; revision: number; check: unknown }
+  type TestStore = {
+    getSnapshot: () => TestState
+    subscribe: (listener: () => void) => () => void
+    update: (recipe: (draft: TestState) => void) => void
+  }
+  const storeA = faceA.hooks.notice as TestStore
+  const storeB = faceB.hooks.notice as TestStore
+  // bundle 在 vm 沙箱里执行，它产出的对象原型与本测试环境不同，deepEqual 会因原型
+  // 不同而失败；比较 JSON 形状即可。
+  assert.equal(JSON.stringify(storeA.getSnapshot()), JSON.stringify({ notice: null, form: null, revision: 0, check: null }))
+
+  // 同一个会话重复取 face 必须拿到同一份 api 与 store，否则 React 里所有 state 都会被重建。
+  // （外层包装对象每次新建没关系，slot 会按 entry × session 缓存 inject 结果。）
+  const faceAgain = injectFace('session-a')
+  assert.equal(faceAgain.api, faceA.api, '同一会话的 api 应当稳定')
+  assert.equal(faceAgain.hooks.notice, faceA.hooks.notice, '同一会话的 store 应当稳定')
+  assert.deepEqual(
+    faceA.api.explorer && typeof (faceA.api.explorer as { session: () => string }).session === 'function'
+      ? (faceA.api.explorer as { session: () => string }).session()
+      : null,
+    'session-a',
+  )
+
+  // 5. 写操作推版本号：订阅者收到通知，且只影响自己这份 store。
+  let notified = 0
+  const unsubscribe = storeA.subscribe(() => { notified += 1 })
+  storeA.update((draft) => { draft.revision += 1 })
+  assert.equal(notified, 1)
+  assert.equal(storeA.getSnapshot().revision, 1)
+  assert.equal(storeB.getSnapshot().revision, 0, '另一个会话不该被带动')
+  unsubscribe()
+  storeA.update((draft) => { draft.revision += 1 })
+  assert.equal(notified, 1, '退订后不该再收到通知')
+
+  // 6. 提示可关：dismissNotice 清掉当前提示。
+  faceA.dismissNotice()
+  assert.equal(storeA.getSnapshot().notice, null)
+
+  // 7. 注册挂在 ctx.effect 上：一个 tab 类型 + 一个正文槽 + 一个侧栏按钮，共三条，
+  //    dispose 时倒序跑完（否则插件卸载后残留注册）。
+  assert.equal(effects.length, 3, `effect 数量不符：${effects.map(item => item.label ?? '?').join(',')}`)
+  assert.deepEqual(
+    effects.map(item => item.label).sort(),
+    ['mathmodel:footer-action', 'mathmodel:tab-body', 'mathmodel:tab-type'],
+  )
+  const disposed: string[] = []
+  for (const item of [...effects].reverse()) {
+    const original = item.dispose
+    item.dispose = () => { disposed.push(item.label ?? '?'); return original() }
+  }
+  for (const item of [...effects].reverse()) await item.dispose()
+  assert.deepEqual(disposed, ['mathmodel:footer-action', 'mathmodel:tab-body', 'mathmodel:tab-type'])
 
   await dispose()
 })
