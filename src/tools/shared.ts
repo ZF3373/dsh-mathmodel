@@ -1,4 +1,5 @@
 import type { ParameterPropertySpec } from '@deepseek-ai/dsh-tools'
+import type { LiteratureEngine } from '../config.js'
 
 /** 由插件配置带入各工具的可调参数。 */
 export type ToolOptions = {
@@ -8,6 +9,63 @@ export type ToolOptions = {
   untrackedMinDigits: number
   maxReviewRounds: number
   reviewPassScore: number
+  /** 以下 0.7.0 参数全部可省略：面板与远程端点在缺省时取 RESEARCH_DEFAULTS，旧调用方无需改动。 */
+  ideaCount?: number
+  ideaReflections?: number
+  literatureEngine?: LiteratureEngine
+  noveltyRounds?: number
+  searchLimit?: number
+  experimentMaxRuns?: number
+  experimentMaxIters?: number
+  experimentTimeoutMs?: number
+  reviewEnsemble?: number
+  reviewReflections?: number
+  s2ApiKey?: string
+}
+
+export type ResearchOptions = {
+  ideaCount: number
+  ideaReflections: number
+  literatureEngine: LiteratureEngine
+  noveltyRounds: number
+  searchLimit: number
+  experimentMaxRuns: number
+  experimentMaxIters: number
+  experimentTimeoutMs: number
+  reviewEnsemble: number
+  reviewReflections: number
+  s2ApiKey: string
+}
+
+export const RESEARCH_DEFAULTS: ResearchOptions = {
+  ideaCount: 6,
+  ideaReflections: 3,
+  literatureEngine: 'semanticscholar',
+  noveltyRounds: 6,
+  searchLimit: 10,
+  experimentMaxRuns: 5,
+  experimentMaxIters: 4,
+  experimentTimeoutMs: 600_000,
+  reviewEnsemble: 3,
+  reviewReflections: 2,
+  s2ApiKey: '',
+}
+
+/** 把可选的研究参数补齐成确定值；所有新能力的零配置依赖这里。 */
+export function researchOptions(options: ToolOptions): ResearchOptions {
+  return {
+    ideaCount: options.ideaCount ?? RESEARCH_DEFAULTS.ideaCount,
+    ideaReflections: options.ideaReflections ?? RESEARCH_DEFAULTS.ideaReflections,
+    literatureEngine: options.literatureEngine ?? RESEARCH_DEFAULTS.literatureEngine,
+    noveltyRounds: options.noveltyRounds ?? RESEARCH_DEFAULTS.noveltyRounds,
+    searchLimit: options.searchLimit ?? RESEARCH_DEFAULTS.searchLimit,
+    experimentMaxRuns: options.experimentMaxRuns ?? RESEARCH_DEFAULTS.experimentMaxRuns,
+    experimentMaxIters: options.experimentMaxIters ?? RESEARCH_DEFAULTS.experimentMaxIters,
+    experimentTimeoutMs: options.experimentTimeoutMs ?? RESEARCH_DEFAULTS.experimentTimeoutMs,
+    reviewEnsemble: options.reviewEnsemble ?? RESEARCH_DEFAULTS.reviewEnsemble,
+    reviewReflections: options.reviewReflections ?? RESEARCH_DEFAULTS.reviewReflections,
+    s2ApiKey: options.s2ApiKey ?? RESEARCH_DEFAULTS.s2ApiKey,
+  }
 }
 
 /** 各工具共用的参数手查。 */

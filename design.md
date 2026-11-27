@@ -111,17 +111,29 @@ core 层    project │ registry │ glossary │ library/* │ translate/* │ 
 | 总装 | `src/inspect.ts` | 读论文/翻译工作区/文献库/工作流/审稿，跑检查，推导阶段，按 scope 汇总 |
 | 工作流状态 | `src/workflow/state.ts` | `.mma/workflow.json` 读写校验；启动、审批事件、时间线组装 |
 | 工作流步骤 | `src/workflow/steps.ts` | 两套模板的步骤产物要求；科研步骤 → 四阶段映射 |
-| 审稿状态 | `src/review/state.ts` | `.mma/review.json` 读写校验；轮次 upsert 与输入校验 |
+| 审稿状态 | `src/review/state.ts` | `.mma/review.json` 读写校验；轮次 upsert 与输入校验（含 0.7.0 的维度/分歧/伦理字段） |
 | 审稿检查 | `src/review/checks.ts` | `REVIEW_SCORE_DROP` / `REVIEW_STALE` |
+| 审稿提示词 | `src/review/prompts.ts` | NeurIPS 16 字段审稿表、严/宽评审人设、Area Chair 元审、反思与转任务提示 |
+| 审稿合成 | `src/review/ensemble.ts` | 维度夹取与均值、Accept/Reject 判定、`Overall×10` 折算、弱点转 issues、分歧合并 |
+| 工作区探测 | `src/probe.ts` | 扫目录推引擎/语言/标题/竞赛线索/产物目录；`initFromProbe` 出可直接提交的初始化输入 |
+| 值转换 | `src/parse.ts` | 模型松散字段的收敛器：`asString`/`asStringList`/`asInteger`/`asBoolean`/`headText`/`tailText` |
+| 想法档案 | `src/ideation/state.ts` | `.mma/ideas.json` 读写校验、标识规范化、撞名处理、回喂清单、`IDEA_REPORT.md` 渲染 |
+| 想法提示词 | `src/ideation/prompts.ts` | 出题/反思、新颖性系统与人设、实验规划/改码/回喂/笔记四组模板 |
+| 文献检索 | `src/literature/search.ts` | Semantic Scholar / OpenAlex 查询与解析、退避重试、倒排摘要还原、bib 键推导、去重 |
+| 实验状态 | `src/experiment/state.ts` | `.mma/experiment.json` 读写校验、运行记录构造、`EXPERIMENT_REPORT.md` 渲染 |
+| 科研检查 | `src/research/checks.ts` | `IDEA_THIN` / `NOVELTY_UNCHECKED` / `IDEA_NOT_NOVEL` / `EXPERIMENT_FAILED` / `EXPERIMENT_UNRECORDED` / `REVIEW_ETHICS` |
 | 工具 | `src/tools/*.ts` | 九个工具定义与共享 schema |
-| 宿主 Remote | `src/remote/index.ts` | `MathModelRemote(TypertRemoteService)`；owner 检查、工具复用、文件与生成端点 |
+| 宿主 Remote | `src/remote/index.ts` | `MathModelRemote(TypertRemoteService)`；owner 检查、工具复用、36 个文件/生成/研究/实验端点 |
 | 文件安全 | `src/remote/files.ts` | 工作区路径/符号链接校验、原子写、trash 删除、拒绝覆盖重命名 |
-| 模型生成 | `src/remote/generation.ts` | 当前模型选择、`ctx.llm.stream()` 文本拼接、JSON/围栏清理 |
+| 模型生成 | `src/remote/generation.ts` | 当前模型选择、单轮与多轮流式拼接、JSON 围栏/数组/思考段提取、收敛哨兵 |
 | 翻译续写 | `src/remote/translate.ts` | 下一节选择、术语提示、译文段落替换与写回 |
-| 审稿生成 | `src/remote/review.ts` | rubric + 论文材料、JSON 评审解析、跨模型校验与轮次落盘 |
-| 图表重绘 | `src/remote/figure.ts` | Python 代码生成、shell 审计执行、备份、替换与失败回滚 |
-| 客户端 Remote | `client/remote.ts` | zod descriptor、`$mount` 调用封装、Remote 错误转换 |
-| 桌面面板 | `client/panel.tsx` | 文件/总览/流水线/图表库；所有主要操作直接调用 Remote，AI 仅辅助 |
+| 审稿生成 | `src/remote/review.ts` | ensemble 多路 → 元审 → 均值 → 反思；单审退回旧形状；审稿意见转任务清单 |
+| 图表重绘 | `src/remote/figure.ts` | Python 代码生成、shell 审计执行、备份、替换与失败回滚；导出 `runnerSource` |
+| 想法生成 | `src/remote/ideation.ts` | 代码/文献摘要取材、逐个想法的多轮反思、档案 upsert 与报告落盘 |
+| 新颖性判定 | `src/remote/novelty.ts` | 多轮「检索 → 判定」、命中文献入库、`NOVELTY_REPORT.md` 渲染 |
+| 实验闭环 | `src/remote/experiment.ts` | 规划、改码校验与备份、沙箱执行、`final_info.json` 自动登记、失败回喂与重试闸、报告渲染 |
+| 客户端 Remote | `client/remote.ts` | zod descriptor（36 端点）、`$mount` 调用封装、Remote 错误转换 |
+| 桌面面板 | `client/panel.tsx` | 文件 / 流水线 / 研究 / 实验 / 图表库 / 总览六视图；录入走 `askForm` 表单；所有操作直连 Remote，AI 仅辅助 |
 
 ## 5. 关键接口
 
@@ -447,30 +459,47 @@ dsh-mathmodel/
 ├── tsconfig.client.json      # 面板：tsc 转译 client/panel.tsx（classic JSX → commonjs）
 ├── tsconfig.test.json        # 测试：转译 src/ 与 test/ 到 .test-build/
 ├── scripts/
-│   └── build-client.mjs      # tsc 产物 → lib/client.js（lazy-CJS factory 包装）
+│   ├── build-all.mjs         # 一条命令跑完三段构建（dist → client tsc → bundle）
+│   ├── build-client.mjs      # tsc 产物 → lib/client.js（lazy-CJS factory 包装）+ node --check 自检
+│   └── check-built.mjs       # 重构建后比对 git，挡住「改了源码没重建就发布」
 ├── client/
-│   └── panel.tsx             # 浏览器半侧：桌面面板（slot 注册 + workspaceFiles 只读数据）
+│   ├── remote.ts             # zod descriptor（36 端点）与 $mount 封装
+│   └── panel.tsx             # 浏览器半侧：六视图面板 + askForm 表单
+├── dist/                     # 【入库】服务端构建产物 = 包入口，安装期不重建
 ├── lib/
-│   └── client.js             # 预构建浏览器 bundle（随包分发，勿手改）
+│   └── client.js             # 【入库】预构建浏览器 bundle，勿手改
 ├── design.md
 ├── src/
 │   ├── index.ts
-│   ├── config.ts
+│   ├── config.ts             # 17 字段全带默认值 → 零配置可用
 │   ├── types.ts
 │   ├── errors.ts
 │   ├── paths.ts              # 路径越界保护
-│   ├── fs.ts                 # 文件读写与 errno 转换
+│   ├── fs.ts                 # 文件读写、errno 转换与原子写
+│   ├── parse.ts              # 模型松散字段的收敛器
+│   ├── probe.ts              # 工作区探测：推导初始化参数
 │   ├── project.ts
 │   ├── registry.ts
 │   ├── glossary.ts           # 术语表（.mma/glossary.json）
 │   ├── library/
 │   │   ├── registry.ts       # 文献库（library/papers.json）
 │   │   └── checks.ts         # LIT_* 三项检查
+│   ├── ideation/
+│   │   ├── state.ts          # 想法档案（.mma/ideas.json）与 IDEA_REPORT 渲染
+│   │   └── prompts.ts        # 出题/反思/新颖性/实验四组提示词
+│   ├── literature/
+│   │   └── search.ts         # Semantic Scholar / OpenAlex 检索与解析
+│   ├── experiment/
+│   │   └── state.ts          # 实验档案（.mma/experiment.json）与 EXPERIMENT_REPORT 渲染
+│   ├── research/
+│   │   └── checks.ts         # IDEA_* / EXPERIMENT_* / REVIEW_ETHICS 检查
 │   ├── workflow/
 │   │   ├── state.ts          # 工作流状态（.mma/workflow.json）：启动、审批、时间线
 │   │   └── steps.ts          # 两套模板的步骤产物要求与四阶段映射
 │   ├── review/
 │   │   ├── state.ts          # 审稿轮次（.mma/review.json）：upsert 与校验
+│   │   ├── prompts.ts        # NeurIPS 审稿表、评审人设、元审与反思
+│   │   ├── ensemble.ts       # 维度夹取/均值、Overall 折算、弱点转 issues
 │   │   └── checks.ts         # REVIEW_SCORE_DROP / REVIEW_STALE
 │   ├── translate/
 │   │   ├── workspace.ts      # 翻译工作区（.mma/translate.json）与源文/译文配对
@@ -493,9 +522,19 @@ dsh-mathmodel/
 │   │   ├── citations.ts      # CITE_UNRESOLVED 与 CITE_UNUSED
 │   │   ├── labels.ts         # LABEL_UNRESOLVED
 │   │   └── abstract.ts       # ABSTRACT_NO_VALUE
+│   ├── remote/
+│   │   ├── index.ts          # MathModelRemote：36 端点、owner 检查、错误转换
+│   │   ├── files.ts          # 工作区文件安全（原子写、trash、符号链接）
+│   │   ├── generation.ts     # 宿主模型生成与 JSON 提取
+│   │   ├── translate.ts      # 翻译续写
+│   │   ├── review.ts         # ensemble 审稿与转任务
+│   │   ├── figure.ts         # 图表重绘与 runnerSource 沙箱壳
+│   │   ├── ideation.ts       # 想法生成
+│   │   ├── novelty.ts        # 新颖性判定与文献入库
+│   │   └── experiment.ts     # 实验闭环编排
 │   └── tools/
-│       ├── shared.ts
-│       ├── init.ts
+│       ├── shared.ts         # ToolOptions（新字段可选）+ RESEARCH_DEFAULTS + researchOptions()
+│       ├── init.ts           # mma_init：四参数可选，缺省走探测
 │       ├── guide.ts
 │       ├── record.ts
 │       ├── check.ts
@@ -504,13 +543,15 @@ dsh-mathmodel/
 │       ├── library.ts
 │       ├── workflow.ts       # mma_workflow：start / status / approve
 │       └── review.ts         # mma_review：record / status
-├── guides/                   # 规范知识，随包分发，全部原创（含 translation.md、literature.md）
+├── guides/                   # 规范知识，随包分发，全部原创（含 ideation.md、novelty.md）
 ├── examples/                 # 对话示例与最小样例项目
-├── test/                     # 60 个用例，不需要启动 dsh
+├── test/                     # 133 个用例，不需要启动 dsh
 └── README.md
 ```
 
-`files` 覆盖 `dist`、`guides`、`cordis.patch.yml`、`README.md`、`LICENSE`。`guides/` 在运行时按模块自身位置定位，不依赖 cwd。
+`.mma/` 下的运行时文件：`project.json`、`workflow.json`、`review.json`、`ideas.json`（0.7）、`experiment.json`（0.7）、`glossary.json`、`translate.json`，以及 `trash/`、`backups/experiment-*`、`tmp/experiment-*-runner.py`。
+
+`files` 覆盖 `dist`、`lib/client.js`、`guides`、`cordis.patch.yml`、`README.md`、`LICENSE`。`guides/` 在运行时按模块自身位置定位，不依赖 cwd。
 
 ## 8. 依赖与构建
 
@@ -519,11 +560,14 @@ dsh-mathmodel/
 | peer | `@deepseek-ai/cordis` | `~4.1.0` | `ctx` 类型 |
 | peer | `@deepseek-ai/dsh-tools` | `>=0.2.2-rc.5 <0.3.0-0` | `defineTool`、`ToolArgsError` |
 | peer | `@deepseek-ai/dsh-error` | `>=0.2.2-rc.5 <0.3.0-0` | `HarnessError` 基类 |
+| peer | `@deepseek-ai/dsh-typert-protocol` | `>=0.2.2-rc.5 <0.3.0-0` | `TypertRemoteService`、`Remote`、`RemoteError` |
 | peer | `@deepseek-ai/schemastery` | `~3.19.0` | `Config` schema |
-| dev | 以上四者 + `typescript` + `@types/node` | — | 类型检查与构建 |
-| 运行时第三方 | 无 | — | 不引入 YAML / TeX 解析器，检查全部基于正则 |
+| dev | 以上五者 + `typescript` + `@types/node` + `react` + `@types/react` + `zod` | — | 类型检查与构建；`react`/`zod` 只在开发期用，运行时由页面基座提供 |
+| 运行时第三方 | 无 | — | 不引入 YAML / TeX 解析器；网络检索用宿主 global `fetch` |
 
-**构建用 `tsc` 而不是 tsdown**。原因：tsdown 依赖的 `rolldown` 带一个 `preinstall` 脚本，pnpm 11 会因此把 `install` 判为失败，用户冷装时除 `dsh-mathmodel` 外还要多处理一项授权。改用 `tsc` 后，依赖树里唯一的构建脚本就是本包的 `prepare`。`prepare` 带 `--noCheck`：git 安装后只转译，不因宿主类型环境的差异而失败；类型检查由 `pnpm run typecheck` 与 `pnpm test` 负责。
+**安装期不跑任何构建脚本**。0.7.0 起 `dist/` 与 `lib/client.js` 提交入库，`package.json` 删掉 `prepare`，所以从 GitHub 装是纯下载：不触发 `ERR_PNPM_GIT_DEP_PREPARE_NOT_ALLOWED`，不需要 `allowBuilds`，不要求本机有 tsc。代价是产物成为信任对象——`scripts/check-built.mjs` 重新构建并比对 git，`pnpm run check:built` 不通过就不该发布；`test/client.test.ts` 断言 `prepare`/`postinstall` 不存在且产物未被忽略。
+
+**构建用 `tsc` 而不是 tsdown**。原因：tsdown 依赖的 `rolldown` 带一个 `preinstall` 脚本，pnpm 11 会因此把 `install` 判为失败，用户冷装时除 `dsh-mathmodel` 外还要多处理一项授权。三段构建由 `scripts/build-all.mjs` 串起来，`build`、`test`、`check:built` 共用同一入口。
 
 ## 9. 运行与扩展
 
@@ -590,6 +634,21 @@ dsh --profile __PROFILE__
 
 **不继承**：Modex 的「≤6h 全自动无人值守」与「醒来收 PDF」——本插件的审批门刻意在关键处停下等人，且编译 PDF、联网检索、模型额度都不在插件范围内。自动化程度让位于可控性与学术诚信（产出须人工复核，定位辅助而非代写代投）。
 
+**The AI Scientist**（`SakanaAI/AI-Scientist`，Apache-2.0）——0.7.0 科研流水线的直接参照。它的 `launch_scientist.py` 是一条挂机流水线（idea → novelty → experiment → writeup → review），本插件把这四段拆成**面板上可单独触发的动作**，每段落盘可见产物。只继承机制与提示结构，不改用它的代码：
+
+| AI-Scientist 的机制 | 本插件的对应实现 | 为什么这样改 |
+|---|---|---|
+| `generate_ideas.py`：`idea_first_prompt` 出题 + `idea_reflection_prompt` 多轮反思，`I am done` 收敛；`idea_str_archive` 回喂去重；字段 `Name/Title/Experiment/Interestingness/Feasibility/Novelty` | `src/ideation/prompts.ts` 同结构提示词（中文语境），`src/ideation/state.ts` 存 `.mma/ideas.json`；同批次撞名加后缀 | 原版把 `experiment.py` 全文与 `prompt.json` 塞进提示；本插件改为「代码目录摘要 + 文献库标题」，并给每次调用设 `MAX_CODE_FILES`/`MAX_CODE_CHARS` 上限，避免撑爆上下文 |
+| `check_idea_novelty`：`novelty_prompt` 给 `Query` → `search_for_papers` → 判 `Decision made: novel./not novel.`，`backoff` 重试 | `src/literature/search.ts` 用宿主 global `fetch` 打 Semantic Scholar / OpenAlex；`src/remote/novelty.ts` 多轮判定 | 原版 `requests` + `backoff`；这里手写指数退避并区分 429/5xx 与 4xx，无 `fetch` 时给 `mathmodel/search-unavailable` 而不是抛栈。命中论文顺手登记进 `library/papers.json`，让新颖性结论可追溯 |
+| `perform_experiments.py`：`coder_prompt` 规划 → 改 `experiment.py` → `python experiment.py --out_dir=run_i` → 失败回喂尾 1500 字符 stderr → `MAX_RUNS=5`/`MAX_ITERS=4` → `ALL_COMPLETED` | `src/remote/experiment.ts` 的 `stepExperiment` 一次点一步；`MAX_LOG_CHARS=2000`；`consecutiveFailures` 达上限即停在人工介入点，`force` 才放行 | 两处关键差异：① 原版用 aider 的 SEARCH/REPLACE 编辑块，宿主只有单次流式生成，所以要求返回**完整脚本**，且不含 `out_dir` 就拒绝覆写（防丢输出契约）；覆写前备份到 `.mma/backups/experiment-*`。② 原版直接 `subprocess` 跑任意 LLM 代码；这里套图表重绘那套 `runner.py` 审计钩子，只允许写工作区 |
+| `final_info.json` 的 `{metrics: {means, stds}}` | `recordRunResults` 读同一结构，标量/数组/`means` 三种形态都认，自动登记 `runN.metric` 与 `runN.metric_std` 进 `results/registry.json` | 数值进登记表才能被 `VALUE_MISSING` 与 `NUMBER_UNTRACKED` 管住——这是本插件比原版强的地方：AI-Scientist 的结果只留在 run 目录，写论文时无人核对 |
+| `perform_review.py`：`neurips_form` 16 字段、`num_reviews_ensemble` 并行多路、`get_meta_review`（Area Chair）、数值维度取均值取整、`reviewer_reflection_prompt` 反思到 `I am done`、few-shot 真会议评审 | `src/review/prompts.ts` + `src/review/ensemble.ts`：同维度同范围、元审覆盖数值均值、反思循环；`opinions` 全量存进 `.mma/review.json` | ① 原版靠 `temperature=0.75` 造多样性，宿主 `llm.stream` 无温度参数 → 改用严/宽两种**评审人设**交替。② 不喂真论文 few-shot（版权与体积都不合适），改为注入 `guides/review.md` 自有 rubric |
+| `Overall` 1–10 直接用作会议分 | 折算 `×10` 存进 `score`（0–100），与既有 `reviewPassScore`、`REVIEW_SCORE_DROP` 同量纲 | 保证 0.5/0.6 的审稿状态机与检查项零破坏；`dimensions` 原值也存，面板显示真实会议分 |
+| `perform_improvement`：把 review JSON 丢回 coder 改论文 | `reviewFixTasks` 只产出**可勾选的任务清单**写进 `.mma/review-tasks-*.md` | 一键让模型按审稿意见改正文，最容易把论文改崩；本插件选择停在「给清单，人决定改哪几条」 |
+| `perform_writeup.py`：逐节写 + `refinement_prompt`/`second_refinement_prompt` 两轮精炼 + `per_section_tips` + `generate_latex` 的 chktex 修复循环与引用/图片核对 | **未实现** | 用户 0.7.0 明确只选想法生成、新颖性、实验闭环三项。写稿环节仍走会话或 `guides/writing.md` |
+
+**与 AI-Scientist 的形态差别**：它是 Python + conda + `texlive-full` + GPU 的独立工程，跑一次烧数十美元 API；本插件是 dsh bundle，零第三方运行时依赖，复用宿主已选的模型与额度，不装任何外部东西。自动化深度换成了「装完即用 + 每步可停」。
+
 ## 11. 验证状态
 
 | 门 | 状态 | 证据 |
@@ -605,6 +664,10 @@ dsh --profile __PROFILE__
 | 0.6.0 桌面验收 | 失败 → 0.6.1 修复 | 装进 desktop profile 并重启后，左侧栏没有「数模论文」入口。根因不在 slot 契约：`node --check lib/client.js` 报 `Unexpected token ')'`——打包脚本改双段 wrapper 时 footer 从 `'}});'` 写成 `'});'`，少闭合 `load({` 的对象字面量，宿主按 `<script>` 解析整份产物直接失败，factory 从未登记，`apply` 没跑，全程静默。契约其余部分逐项核对无误：`main`/`sidebar.panellist` 与宿主 slot 目录一致，六个注入服务名均为宿主真实服务，`react`/`zod` 都在基座模块表内，`ctx.remote.$mount` 是 dsh-api-gateway 客户端 API |
 | G2 四轮（0.6.1） | 通过 | 产物 `node --check` 通过；用桩 `ctx` 物化 bundle，`apply` 解析成功并登记 `main`(key=mathmodel) 与 `sidebar.panellist`(id=mathmodel, order=20, label=数模论文)；`pnpm test` 91 个用例全绿 |
 | 0.6.1 桌面验收 | 待做 | 装进 desktop profile 并重启，确认入口出现后，验证 `$mount`、文件保存、宿主模型生成不创建会话 |
+| G2 五轮（0.7.0） | 通过 | `pnpm test` 133 用例全绿（91 → 133）：想法档案与提示解析、两个检索引擎的解析/限流/无 fetch 路径、新颖性判定的提前收敛与撞车落盘、实验闭环的改码/执行/失败回喂/连续失败闸/`ALL_COMPLETED`/脚本备份/指标自动登记、ensemble 的均值与元审与低分转 error、工作区探测与 `mma_init` 零参数初始化、六条新检查项、36 端点的 descriptor↔宿主签名一致性、bundle 契约与产物入库断言 |
+| G2 构建新鲜度（0.7.0） | 通过 | `pnpm run check:built` 重新构建后比对 git：`dist/` 与 `lib/client.js` 无差异才算过；测试里另断言 `scripts` 无 `prepare`/`postinstall`、`.gitignore` 不再忽略产物目录 |
+| G6 冷装（0.7.0） | 未跑（预期不再需要授权） | 产物已入库且 `prepare` 移除，理论上 `dsh plugin add github:...#v0.7.0` 不再触发 `ERR_PNPM_GIT_DEP_PREPARE_NOT_ALLOWED`。真装未验证 |
+| 0.7.0 桌面验收 | **未做** | 面板「研究」「实验」两个新视图、表单弹窗（`mathmodel:form` 事件总线）、ensemble 审稿产生的 `opinions`/`dimensions`、实验脚本在宿主 `shell` 下的真实执行与超时——全部只有代码级与契约级验证，没在真实 dsh 桌面应用里点过。**验收前不要当成可用** |
 
 未做：模型在对话里主动调用工具。测试 profile 没有模型密钥，改为用探针在宿主里直接调用工具，走的是与 agent 循环相同的 `ToolsService.execute`。
 
@@ -619,12 +682,51 @@ dsh --profile __PROFILE__
 
 | 项 | 状态 |
 |---|---|
-| 模型主动调用工具的回执 | 未做；需要带模型密钥的 profile |
+| 模型在对话里主动调用工具的回执 | 未做；需要带模型密钥的 profile |
 | dsh 是否允许 bundle 携带 skill | 未核实；方案不依赖它 |
+| 0.7.0 面板新视图的桌面实测 | **未做**（见第 11 节）。研究页、实验页、表单弹窗、真实 `shell` 执行都只在代码层验证过 |
+| 0.7.0 冷装免授权的实证 | 未跑；产物入库 + `prepare` 移除的推论，需真装确认 |
+| 逐节撰写与 LaTeX 编译闭环（`perform_writeup` 对应物） | 未实现。需要 `chktex`/`xelatex` 与宿主 shell 的编译权限，且最容易把正文改崩，暂缓 |
+| 图表的视觉质检（AI-Scientist 的 vision wrapper） | 未实现。`figureReplan` 现在只验「图片生成出来且非空」，不判「图是否可读、图例是否压字」；宿主 `llm.stream` 是否支持图片输入未核实 |
+| ensemble 审稿的真实模型成本 | 未知。默认 3 路 + 元审 + 反思 ≈ 5 次全文送入，长论文下 token 是 0.6 单审的数倍；面板可按次选 1 路退回旧行为 |
+| 文献检索的限流与配额 | 脆弱。无 key 的 Semantic Scholar 公共端点会 429；已做 2 次退避重试，但没有持久缓存，重跑同一查询要重新打网络 |
+| `settings` 端点的配置覆盖体验 | 半成。17 个字段在 patch 里仍是整体替换，改一个要写全十七个；面板只回读展示，不提供在线改配置 |
 
 ## 13. 版本变更记录
 
-### 0.6.1（当前）
+### 0.7.0（当前）
+
+**新增能力**：参照 `SakanaAI/AI-Scientist` 把科研主线做成面板可直接操作的四段闭环，并解决「装完不能直接用」与「初始化靠问 AI」两个结构性摩擦（详见第 10 节对照表）。
+
+| 变更 | 内容 |
+|---|---|
+| 装完即用 | `dist/` 与 `lib/client.js` 提交入库，`.gitignore` 不再忽略；删掉 `prepare`/`prepublish` 脚本 → GitHub 安装不跑构建、不需要 `allowBuilds`。`scripts/build-all.mjs` 统一构建入口，`scripts/check-built.mjs`（`pnpm run check:built`）重构建比对 git，防产物过期 |
+| 零摩擦初始化 | 新 `src/probe.ts`：扫工作区推引擎 / 语言 / 标题 / 竞赛线索 / 产物目录。`mma_init` 四参数改可选并走同一推导；新增 `probe` 端点，面板初始化从「四个 `window.prompt`」变成「探测 → 预填 → 一次确认」 |
+| 面板录入换表单 | `askForm()` + `FormDialog`（走 `mathmodel:form` 事件总线）替换全部 `window.prompt` 链：初始化、登记数值、术语、文献、翻译工作区、审稿参数、重绘要求、修改意见一律用带校验与下拉的单条表单 |
+| 想法生成 | `src/ideation/`（state + prompts）+ `src/remote/ideation.ts`：多轮反思、`I am done` 收敛、档案回喂去重、撞名加后缀；写 `.mma/ideas.json` 与 `reports/IDEA_REPORT.md`；面板新增「研究」页 |
+| 新颖性验证 | `src/literature/search.ts`（Semantic Scholar / OpenAlex，倒排摘要还原、bib 键推导、退避重试）+ `src/remote/novelty.ts`（多轮检索判定、命中文献自动入库）；写 `reports/NOVELTY_REPORT.md` |
+| 实验闭环 | `src/experiment/state.ts` + `src/remote/experiment.ts`：规划 → 模型改脚本（校验 `out_dir`、覆写前备份）→ 审计钩子沙箱执行 → 读 `final_info.json` 自动登记指标 → 失败回喂 stderr → 连续失败闸与 `force` → `ALL_COMPLETED` / 跑满自动收尾；写 `.mma/experiment.json` 与 `reports/EXPERIMENT_REPORT.md`；面板新增「实验」页含逐轮日志 |
+| ensemble 审稿 | `src/review/prompts.ts`（NeurIPS 16 字段审稿表、严/宽人设、Area Chair 元审、反思）+ `src/review/ensemble.ts`（维度夹取、均值、弱点转 issues、分歧）；`ReviewRound` 新增 `dimensions`/`decision`/`opinions`/`strengths`/`weaknesses`/`questions`/`limitations`/`ethicalConcerns`/`reflections`（全可选，旧文件照读）；`reviewEnsemble=1` 退回 0.6 单审形状；面板显示逐轮维度、分歧幅度与 Accept/Reject |
+| 审稿转任务 | `reviewFixTasks` 把审稿意见写成 `.mma/review-tasks-*.md` 的勾选清单，不改论文正文 |
+| 生成层增强 | `generateConversation` 支持多轮消息（反思与新颖性要用）；`extractJsonObject`/`extractJsonArray`/`extractThought` 从「思考 + 围栏 JSON」混排里取结构；`saysDone` 收敛哨兵；纯转换函数移到新 `src/parse.ts` |
+| `runner.py` 修正 | 执行前 `sys.argv = sys.argv[1:]`，被跑脚本才能把 `--out_dir` 当自己的参数（原写法会让脚本把 `runner.py` 当成多余位置参数） |
+| 新检查项 | `IDEA_THIN`、`NOVELTY_UNCHECKED`、`IDEA_NOT_NOVEL`、`EXPERIMENT_FAILED`、`EXPERIMENT_UNRECORDED`、`REVIEW_ETHICS`；按 `project.kind === 'paper'` 产出，不看工作流是否启动 |
+| 配置 | 新增 11 个字段（`ideaCount`/`ideaReflections`/`literatureEngine`/`noveltyRounds`/`searchLimit`/`experimentMaxRuns`/`experimentMaxIters`/`experimentTimeoutMs`/`reviewEnsemble`/`reviewReflections`/`s2ApiKey`），全部带默认值 → 零配置可用；`ToolOptions` 的新字段可选，`researchOptions()` 兜默认，既有测试与调用点零改动 |
+| `settings` 端点 | 面板回读生效配置，不再硬编码审稿达标线（原 `CLIENT_PASS_SCORE = 80`） |
+| 端点 | 20 → 36 个；`test/remote.test.ts` 的 descriptor↔宿主 1:1 断言继续把关 |
+| 规范 | 新增 `guides/ideation.md`、`guides/novelty.md`（原创）；`guides/experiment.md` 补 `final_info.json` 输出契约并改口「插件代跑」；`GUIDE_TOPICS` 15 项 |
+
+**关键取舍**：
+
+- **产物入库换掉一道安全边界**。换来的是「装完即用」——不要求用户授权在自己机器上执行安装期代码。代价是提交里的 JS 成为信任对象，所以配 `check:built` 挡住「改了源码没重建」。
+- **面板不再有任何必经的对话步骤**。凡是能被确定性执行的（建骨架、登记、检索、跑脚本、写报告）都落 Remote；模型只在「生成内容」这一件事上出现，且仍不开会话、不读历史。
+- **写操作一律先备份后替换**。实验脚本覆写前进 `.mma/backups/experiment-*`；模型返回缺 `out_dir` 的脚本直接拒绝——丢掉输出契约比丢掉一次生成更贵。
+- **自动化止步于「改论文」**。审稿给清单不自动改正文，`perform_writeup` 整段不做：这两处最容易把论文改崩，且需要人来判断取舍。
+- **端点增长要成对改**。`src/remote/index.ts` 的 `@Remote` 与 `client/remote.ts` 的 `endpoint()` 必须同名同参，测试直接比对签名源码，漏改即红。
+
+**验证**：133 用例与三套 tsconfig 全绿；`check:built` 通过。**桌面端未实测**（见第 11、12 节）。
+
+### 0.6.1
 
 **修一个静默故障**：0.6.0 的桌面面板入口从未出现过，因为浏览器半侧产物根本没法解析。
 

@@ -11,6 +11,7 @@ import { buildTranslateConfig, writeTranslateConfig } from '../src/translate/wor
 import { withTempDir } from './helpers.js'
 
 const OPTIONS = { valueMatchDigits: 4, listLimit: 6, maxIssues: 200, untrackedMinDigits: 5, maxReviewRounds: 4, reviewPassScore: 80 }
+const SINGLE_REVIEW = { ...OPTIONS, reviewEnsemble: 1 }
 const GUIDES = fileURLToPath(new URL('../../guides/', import.meta.url))
 const signal = () => new AbortController().signal
 
@@ -29,8 +30,8 @@ function fakeContext(output: string, selection = { provider: 'provider-a', model
   return ctx
 }
 
-function remote(ctx: Context): MathModelRemote {
-  return new MathModelRemote(ctx, { tools: {}, options: OPTIONS, guidesDir: GUIDES })
+function remote(ctx: Context, options: import('../src/tools/shared.js').ToolOptions = OPTIONS): MathModelRemote {
+  return new MathModelRemote(ctx, { tools: {}, options, guidesDir: GUIDES })
 }
 
 test('generateText 使用宿主当前模型并拼接文本流', async () => {
@@ -55,19 +56,82 @@ test('translateContinue 直接生成并写回下一节译文', async () => {
   })
 })
 
-test('reviewRun 用当前模型生成评审并登记轮次', async () => {
+/** NeurIPS 审稿表形状；Overall=8 折算 score=80。 */
+function neurips(overrides: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    THOUGHT: '整体扎实，评估略薄。',
+    Summary: '一篇关于分层学习率的论文。',
+    Strengths: ['动机清楚', '消融充分'],
+    Weaknesses: ['只在单一数据集上验证'],
+    Originality: 3,
+    Quality: 3,
+    Clarity: 4,
+    Significance: 3,
+    Questions: ['对更大模型是否成立？'],
+    Limitations: ['未测多语种'],
+    'Ethical Concerns': false,
+    Soundness: 3,
+    Presentation: 3,
+    Contribution: 3,
+    Overall: 8,
+    Confidence: 4,
+    Decision: 'Accept',
+    ...overrides,
+  })
+}
+
+test('reviewRun 用当前模型跑 ensemble 审稿并登记轮次', async () => {
   await withTempDir(async (dir) => {
     await initProject(dir, { kind: 'paper', title: '审稿', language: 'zh', engine: 'markdown' }, signal())
     await writeFile(join(dir, 'paper/main.md'), '# Paper\n\nA complete paragraph with enough content.\n')
-    const output = JSON.stringify({ score: 86, issues: [{ severity: 'warn', message: '补充敏感性分析' }], summary: '整体扎实' })
-    const service = remote(fakeContext(output))
-    const result = await service.reviewRun(dir, 1, 'executor-a', signal()) as { round: { round: number; reviewer: string; score: number }; passed: boolean }
+    const service = remote(fakeContext(`THOUGHT: 记录。\n\nREVIEW JSON:\n\`\`\`json\n${neurips()}\n\`\`\``))
+    const result = await service.reviewRun(dir, 1, 'executor-a', 0, signal()) as {
+      round: { round: number; reviewer: string; score: number; decision: string; opinions: unknown[]; dimensions: { overall: number } }
+      passed: boolean
+      reviewers: number
+      ensemble: boolean
+    }
     assert.equal(result.round.round, 1)
     assert.equal(result.round.reviewer, 'reviewer-a')
-    assert.equal(result.round.score, 86)
+    assert.equal(result.round.score, 80)
+    assert.equal(result.round.dimensions.overall, 8)
+    assert.equal(result.round.decision, 'accept')
+    assert.equal(result.ensemble, true)
+    assert.equal(result.reviewers, 3)
+    assert.equal(result.round.opinions.length, 3)
+    // Overall 8 → Accept 且 80 分刚好达到默认达标线。
     assert.equal(result.passed, true)
-    const stored = JSON.parse(await readFile(join(dir, '.mma/review.json'), 'utf8')) as { rounds: Array<{ score: number }> }
-    assert.equal(stored.rounds[0].score, 86)
+    const stored = JSON.parse(await readFile(join(dir, '.mma/review.json'), 'utf8')) as { rounds: Array<{ score: number; dimensions: { soundness: number } }> }
+    assert.equal(stored.rounds[0].score, 80)
+    assert.equal(stored.rounds[0].dimensions.soundness, 3)
+  })
+})
+
+test('reviewEnsemble=1 时沿用单审的 score/issues 形状', async () => {
+  await withTempDir(async (dir) => {
+    await initProject(dir, { kind: 'paper', title: '审稿', language: 'zh', engine: 'markdown' }, signal())
+    await writeFile(join(dir, 'paper/main.md'), '# Paper\n\nContent.\n')
+    const output = JSON.stringify({ score: 86, issues: [{ severity: 'warn', message: '补充敏感性分析' }], summary: '整体扎实' })
+    const service = remote(fakeContext(output), SINGLE_REVIEW)
+    const result = await service.reviewRun(dir, 1, 'executor-a', 0, signal()) as { round: { score: number; reviewer: string }; passed: boolean; ensemble: boolean }
+    assert.equal(result.round.score, 86)
+    assert.equal(result.round.reviewer, 'reviewer-a')
+    assert.equal(result.passed, true)
+    assert.equal(result.ensemble, false)
+  })
+})
+
+test('ensemble 审稿把弱点转成 issues，低分时报 error', async () => {
+  await withTempDir(async (dir) => {
+    await initProject(dir, { kind: 'paper', title: '审稿', language: 'zh', engine: 'markdown' }, signal())
+    await writeFile(join(dir, 'paper/main.md'), '# Paper\n\nContent long enough to review here.\n')
+    const service = remote(fakeContext(`REVIEW JSON:\n\`\`\`json\n${neurips({ Overall: 3, Decision: 'Reject' })}\n\`\`\``))
+    const result = await service.reviewRun(dir, 2, 'executor-a', 0, signal()) as { round: { score: number; decision: string; issues: Array<{ severity: string }> }; passed: boolean }
+    assert.equal(result.round.score, 30)
+    assert.equal(result.round.decision, 'reject')
+    assert.ok(result.round.issues.length > 0)
+    assert.equal(result.round.issues[0].severity, 'error')
+    assert.equal(result.passed, false)
   })
 })
 
@@ -75,12 +139,39 @@ test('reviewRun 拒绝评审者与执行者同模型', async () => {
   await withTempDir(async (dir) => {
     await initProject(dir, { kind: 'paper', title: '审稿', language: 'zh', engine: 'markdown' }, signal())
     await writeFile(join(dir, 'paper/main.md'), '# Paper\n\nContent.\n')
-    const service = remote(fakeContext('{"score":90,"issues":[]}', { provider: 'p', model: 'same-model' }))
+    const service = remote(fakeContext(`REVIEW JSON:\n\`\`\`json\n${neurips()}\n\`\`\``, { provider: 'p', model: 'same-model' }))
     await assert.rejects(
-      service.reviewRun(dir, 1, 'same-model', signal()),
+      service.reviewRun(dir, 1, 'same-model', 0, signal()),
       (error: unknown) => (error as { code?: string }).code === 'mathmodel/invalid-args',
     )
     await assert.rejects(access(join(dir, '.mma/review.json')))
+  })
+})
+
+test('ensemble 数值维度取多路均值，不被单一路意见带偏', async () => {
+  await withTempDir(async (dir) => {
+    await initProject(dir, { kind: 'paper', title: '审稿', language: 'zh', engine: 'markdown' }, signal())
+    await writeFile(join(dir, 'paper/main.md'), '# Paper\n\nEnough body text for the reviewer to read.\n')
+    const ctx = new Context()
+    let call = 0
+    const outputs = [neurips({ Overall: 9, Soundness: 4 }), neurips({ Overall: 5, Soundness: 2 }), neurips({ Overall: 7, Soundness: 3 })]
+    ctx.reflect.provide('agentDefaultModel', { currentSelection: () => ({ provider: 'p', model: 'meta-a' }) })
+    ctx.reflect.provide('llm', {
+      async *stream() {
+        // 前 3 路审稿各一次，元审再取剩下的输出。
+        const text = outputs[Math.min(call, outputs.length - 1)]
+        call += 1
+        yield { type: 'text-delta', index: 0, text }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      },
+    })
+    const result = await remote(ctx, { ...OPTIONS, reviewEnsemble: 3, reviewReflections: 1 }).reviewRun(dir, 1, 'executor-a', 0, signal()) as {
+      round: { dimensions: { soundness: number; overall: number }; score: number }
+    }
+    // (4+2+3)/3 = 3，(9+5+7)/3 = 7
+    assert.equal(result.round.dimensions.soundness, 3)
+    assert.equal(result.round.dimensions.overall, 7)
+    assert.equal(result.round.score, 70)
   })
 })
 

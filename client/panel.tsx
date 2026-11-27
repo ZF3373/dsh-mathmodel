@@ -62,6 +62,9 @@ type WorkspaceFilesGateway = {
 
 type RemoteService = MathModelGateway & { workspaceFiles?: WorkspaceFilesGateway }
 
+/** 已绑定 projectDir 的 Remote 调用；新视图的数据源都用它，免得每处重取工作区。 */
+type MethodCall = <T>(method: string, args: unknown[]) => Promise<T>
+
 type UiWorkspaceService = {
   startSession: (workspaceId: string | undefined, options?: { prompt?: string; whenDraftExists?: string }) => unknown
 }
@@ -178,6 +181,208 @@ function runPanelTask(task: Promise<unknown>): void {
   void task
     .then(() => notifyChanged())
     .catch((error: unknown) => notifyError(error))
+}
+
+// ── 面板表单（取代 window.prompt） ──────────────────────────────────────────
+
+type FormField = {
+  name: string
+  label: string
+  /** text 单行、area 多行、number 数字、select 下拉 */
+  kind?: 'text' | 'area' | 'number' | 'select'
+  initial?: string
+  placeholder?: string
+  hint?: string
+  required?: boolean
+  options?: Array<{ value: string; label: string }>
+}
+
+type FormRequest = {
+  id: number
+  title: string
+  fields: FormField[]
+  submitLabel: string
+  /** 取消时回 null；提交时回「字段名 → 值」 */
+  settle: (values: Record<string, string> | null) => void
+}
+
+let formSequence = 0
+
+/**
+ * 打开一个表单并等用户提交。面板是操作主体，录入不该靠 window.prompt 一连串弹窗，
+ * 也不该把需求写进聊天让 AI 代填。
+ */
+function askForm(title: string, fields: FormField[], submitLabel = '确定'): Promise<Record<string, string> | null> {
+  return new Promise((resolve) => {
+    formSequence += 1
+    window.dispatchEvent(new CustomEvent<FormRequest>('mathmodel:form', { detail: { id: formSequence, title, fields, submitLabel, settle: resolve } }))
+  })
+}
+
+function fieldText(values: Record<string, string>, name: string): string {
+  return (values[name] ?? '').trim()
+}
+
+/** 只带上非空的可选字段，避免把空串发给宿主的参数校验。 */
+function pickField(values: Record<string, string>, name: string): Record<string, string> {
+  const value = fieldText(values, name)
+  return value.length === 0 ? {} : { [name]: value }
+}
+
+function notify(detail: string): void {
+  window.dispatchEvent(new CustomEvent('mathmodel:notice', { detail }))
+}
+
+function notifyBusy(detail: string): void {
+  window.dispatchEvent(new CustomEvent('mathmodel:notice', { detail }))
+}
+
+/** Remote 把 MathModelError 统一转成 mathmodel/failed + code，未初始化要变成面板的引导态而不是报错。 */
+function isNotInitialized(error: unknown): boolean {
+  const code = (error as { code?: string } | null)?.code ?? ''
+  return code === 'mathmodel/failed' || code === 'mathmodel/unavailable'
+}
+
+/** 标题 + 年份 + 首个实词，和服务端 literature/search.ts 同口径，保证重复入库能覆盖同一 key。 */
+function autoKey(title: string, rawYear: string): string {
+  const words = title.toLowerCase().split(/[^a-z0-9\u4e00-\u9fff]+/).filter(Boolean)
+  const year = (rawYear || String(new Date().getFullYear())).replace(/\D/g, '')
+  const head = words.find((word) => word.length > 2 && !['the', 'and', 'for', 'with', 'from', 'using'].includes(word)) ?? words[0] ?? 'paper'
+  return `ref${year}${head.replace(/[^a-z0-9]/g, '').slice(0, 14)}`.slice(0, 64)
+}
+
+/** probe 端点的返回；kindSuggested 是宿主按线索推的默认类型。 */
+type ProbeRaw = {
+  initialized: boolean
+  engine: string | null
+  paperCandidates: string[]
+  codeFiles: number
+  figureFiles: number
+  hasRegistry: boolean
+  hasLibrary: boolean
+  language: string
+  looksLikeContest: boolean
+  suggestedTitle: string
+  kindSuggested: string
+  dirs: Record<string, string>
+}
+
+function FormDialog({ request, onClose }: { request: FormRequest; onClose: () => void }) {
+  const initial = React.useMemo(() => {
+    const state: Record<string, string> = {}
+    for (const field of request.fields) state[field.name] = field.initial ?? ''
+    return state
+  }, [request])
+  const [values, setValues] = React.useState<Record<string, string>>(initial)
+  const [error, setError] = React.useState<string | null>(null)
+
+  const submit = () => {
+    for (const field of request.fields) {
+      if (field.required === true && (values[field.name] ?? '').trim().length === 0) {
+        setError(`「${field.label}」不能为空`)
+        return
+      }
+      if (field.kind === 'number' && (values[field.name] ?? '').trim().length > 0 && !Number.isFinite(Number(values[field.name]))) {
+        setError(`「${field.label}」必须是数字`)
+        return
+      }
+    }
+    request.settle(values)
+    onClose()
+  }
+
+  const inputStyle: React.CSSProperties = {
+    width: '100%',
+    boxSizing: 'border-box',
+    border: '1px solid var(--dsh-border, rgba(127,127,127,0.45))',
+    borderRadius: 6,
+    padding: '5px 8px',
+    fontSize: 12,
+    background: 'transparent',
+    color: 'inherit',
+    fontFamily: 'inherit',
+  }
+
+  return (
+    <div
+      onClick={() => {
+        request.settle(null)
+        onClose()
+      }}
+      style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.35)', display: 'flex', alignItems: 'flex-start', justifyContent: 'center', paddingTop: '12vh', zIndex: 2147483000 }}
+    >
+      <div
+        onClick={(event) => event.stopPropagation()}
+        style={{
+          width: 'min(460px, 92vw)',
+          maxHeight: '70vh',
+          overflowY: 'auto',
+          background: 'var(--dsh-bg, #fff)',
+          color: 'var(--dsh-fg, inherit)',
+          border: '1px solid var(--dsh-border, rgba(127,127,127,0.45))',
+          borderRadius: 12,
+          boxShadow: '0 18px 48px rgba(0,0,0,0.28)',
+          padding: '14px 16px',
+          fontSize: 13,
+        }}
+      >
+        <h3 style={{ margin: '0 0 12px', fontSize: 14 }}>{request.title}</h3>
+        {request.fields.map((field) => (
+          <label key={field.name} style={{ display: 'block', marginBottom: 10 }}>
+            <span style={{ display: 'block', fontSize: 12, opacity: 0.75, marginBottom: 3 }}>
+              {field.label}
+              {field.required === true && <span style={{ color: '#c0392b', marginLeft: 3 }}>*</span>}
+            </span>
+            {field.kind === 'select' ? (
+              <select value={values[field.name] ?? ''} onChange={(event) => setValues({ ...values, [field.name]: event.target.value })} style={inputStyle}>
+                {(field.options ?? []).map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            ) : field.kind === 'area' ? (
+              <textarea
+                rows={4}
+                value={values[field.name] ?? ''}
+                placeholder={field.placeholder}
+                onChange={(event) => setValues({ ...values, [field.name]: event.target.value })}
+                style={{ ...inputStyle, resize: 'vertical', lineHeight: 1.5 }}
+              />
+            ) : (
+              <input
+                type={field.kind === 'number' ? 'number' : 'text'}
+                value={values[field.name] ?? ''}
+                placeholder={field.placeholder}
+                onChange={(event) => setValues({ ...values, [field.name]: event.target.value })}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && field.kind !== 'area') submit()
+                  if (event.key === 'Escape') {
+                    request.settle(null)
+                    onClose()
+                  }
+                }}
+                autoFocus={field === request.fields[0]}
+                style={inputStyle}
+              />
+            )}
+            {field.hint !== undefined && <span style={{ display: 'block', fontSize: 11, opacity: 0.55, marginTop: 2 }}>{field.hint}</span>}
+          </label>
+        ))}
+        {error !== null && <p style={{ color: '#c0392b', fontSize: 12, margin: '4px 0 8px' }}>{error}</p>}
+        <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 6 }}>
+          <ActionButton
+            label="取消"
+            onClick={() => {
+              request.settle(null)
+              onClose()
+            }}
+          />
+          <ActionButton label={request.submitLabel} primary onClick={submit} />
+        </div>
+      </div>
+    </div>
+  )
 }
 
 /** gateway 错误一律降级为 null：面板是只读视图，缺什么显示什么。 */
@@ -693,8 +898,9 @@ function OverviewPanel({ model, api }: { model: PanelModel; api: PanelApi }) {
             ))}
           </>
         )}
-        <div style={{ marginTop: 10 }}>
-          <ActionButton label="登记文献" primary onClick={api.addLibrary} />
+        <div style={{ marginTop: 10, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <ActionButton label="检索文献入库" primary onClick={api.searchLibrary} />
+          <ActionButton label="手工登记" onClick={api.addLibrary} />
         </div>
       </div>
     </div>
@@ -961,13 +1167,16 @@ function FileView({ api, path, onAskAi, onPathChanged }: { api: ExplorerApi; pat
   }, [api, draft, path])
 
   const renameCurrent = React.useCallback(async () => {
-    const to = window.prompt('新路径（相对工作区）', path)
-    if (to === null || to.trim().length === 0 || to === path) return
+    const values = await askForm('重命名 / 移动', [
+      { name: 'to', label: '新路径（相对工作区）', initial: path, required: true, hint: '改名或换目录都填完整新路径；目标已存在会被拒绝' },
+    ], '重命名')
+    const to = values === null ? '' : fieldText(values, 'to')
+    if (to.length === 0 || to === path) return
     setBusy(true)
     setFailed(null)
     try {
-      await api.renameFile(path, to.trim())
-      onPathChanged(path, to.trim())
+      await api.renameFile(path, to)
+      onPathChanged(path, to)
     } catch (error) {
       setFailed(error instanceof Error ? error.message : String(error))
     } finally {
@@ -1165,13 +1374,17 @@ function FileExplorer({ api, projectDirs, onAskAi }: { api: ExplorerApi; project
   }, [])
 
   const createFile = React.useCallback(async () => {
-    const path = window.prompt('新文件路径（相对工作区）', 'paper/notes.md')
-    if (path === null || path.trim().length === 0) return
-    const content = window.prompt('文件内容（可留空）', '') ?? ''
+    const values = await askForm('新建文件', [
+      { name: 'path', label: '新文件路径（相对工作区）', initial: 'paper/notes.md', required: true },
+      { name: 'content', label: '文件内容（可留空）', kind: 'area' },
+    ], '创建')
+    if (values === null) return
+    const created = fieldText(values, 'path')
+    if (created.length === 0) return
     try {
-      const result = await api.createFile(path.trim(), content)
-      if (!result.created) throw new Error('文件已存在，未覆盖')
-      openFile(path.trim())
+      const result = await api.createFile(created, (values.content ?? '').replace(/\r\n/g, '\n'))
+      if (!result.created) throw new Error(`文件已存在，未覆盖：${created}`)
+      openFile(created)
     } catch (error) {
       window.dispatchEvent(new CustomEvent('mathmodel:error', { detail: error instanceof Error ? error.message : String(error) }))
     }
@@ -1293,8 +1506,22 @@ type WorkflowRaw = {
   template?: unknown
   decisions?: Array<{ step?: unknown; decision?: unknown; comment?: unknown; at?: unknown }>
 }
-type ReviewRoundRaw = { round?: unknown; reviewer?: unknown; executor?: unknown; score?: unknown; reviewedAt?: unknown }
+type ReviewRoundRaw = {
+  round?: unknown
+  reviewer?: unknown
+  executor?: unknown
+  score?: unknown
+  reviewedAt?: unknown
+  decision?: unknown
+  reflections?: unknown
+  ethicalConcerns?: unknown
+  dimensions?: Record<string, unknown> | null
+  opinions?: Array<{ reviewer?: unknown; dimensions?: Record<string, unknown> }> | null
+}
 type ReviewRaw = { rounds?: ReviewRoundRaw[] }
+
+/** 面板展示用的维度简表：只取元审后最能说明问题的四项 + 总评。 */
+type RoundDims = { soundness: number; presentation: number; contribution: number; originality: number; overall: number }
 
 type PipelineStep = {
   step: string
@@ -1316,7 +1543,18 @@ type PipelineModel =
       template: 'contest' | 'research'
       steps: PipelineStep[]
       complete: boolean
-      rounds: { round: number; reviewer: string; executor: string; score: number; reviewedAt: string }[]
+      rounds: Array<{
+        round: number
+        reviewer: string
+        executor: string
+        score: number
+        reviewedAt: string
+        decision?: string
+        reflections?: number
+        ethicalConcerns?: boolean
+        dims?: RoundDims
+        spread?: number
+      }>
       reviewPassed: boolean
     }
 
@@ -1379,15 +1617,31 @@ async function loadPipelineModel(ctx: PanelContext, sessionId: string, signal?: 
   const paperBytes = paperMain.length > 0 ? await statBytes(gateway, sessionId, paperMain, signal) : null
   const registryCount = registry.entries.length
 
+  const dim = (value: Record<string, unknown> | null | undefined, key: keyof RoundDims): number =>
+    typeof value?.[key] === 'number' ? (value[key] as number) : 0
   const rounds = (reviewRaw?.rounds ?? [])
     .filter((round): round is ReviewRoundRaw & { round: number; score: number } => typeof round?.round === 'number' && typeof round?.score === 'number')
-    .map((round) => ({
-      round: round.round,
-      score: round.score,
-      reviewer: typeof round.reviewer === 'string' ? round.reviewer : '?',
-      executor: typeof round.executor === 'string' ? round.executor : '?',
-      reviewedAt: typeof round.reviewedAt === 'string' ? round.reviewedAt : '',
-    }))
+    .map((round) => {
+      const opinions = Array.isArray(round.opinions) ? round.opinions : []
+      const overalls = opinions
+        .map((opinion) => (typeof opinion?.dimensions?.overall === 'number' ? opinion.dimensions.overall : NaN))
+        .filter((value) => Number.isFinite(value))
+      return {
+        round: round.round,
+        score: round.score,
+        reviewer: typeof round.reviewer === 'string' ? round.reviewer : '?',
+        executor: typeof round.executor === 'string' ? round.executor : '?',
+        reviewedAt: typeof round.reviewedAt === 'string' ? round.reviewedAt : '',
+        ...(typeof round.decision === 'string' ? { decision: round.decision } : {}),
+        ...(typeof round.reflections === 'number' ? { reflections: round.reflections } : {}),
+        ...(typeof round.ethicalConcerns === 'boolean' ? { ethicalConcerns: round.ethicalConcerns } : {}),
+        ...(round.dimensions !== undefined && round.dimensions !== null
+          ? { dims: { soundness: dim(round.dimensions, 'soundness'), presentation: dim(round.dimensions, 'presentation'), contribution: dim(round.dimensions, 'contribution'), originality: dim(round.dimensions, 'originality'), overall: dim(round.dimensions, 'overall') } }
+          : {}),
+        // 多路审稿的分歧幅度：max-min，越大说明这篇论文的结论越不稳。
+        ...(overalls.length > 1 ? { spread: Math.max(...overalls) - Math.min(...overalls) } : {}),
+      }
+    })
     .sort((a, b) => a.round - b.round)
   const latest = rounds[rounds.length - 1]
   const reviewPassed = latest !== undefined && latest.score >= CLIENT_PASS_SCORE
@@ -1543,26 +1797,51 @@ function PipelinePanel({ model, api }: { model: PipelineModel; api: PanelApi }) 
       </div>
 
       <div style={cardStyle}>
-        <p style={titleStyle}>对抗审稿{model.rounds.length > 0 ? `（${model.rounds.length} 轮${model.reviewPassed ? '，已达标' : ''}）` : ''}</p>
+        <p style={titleStyle}>
+          对抗审稿{model.rounds.length > 0 ? `（${model.rounds.length} 轮${model.reviewPassed ? '，已达标' : ''}）` : ''}
+        </p>
         {model.rounds.length === 0 ? (
-          <p style={mutedStyle}>还没有审稿轮次。科研流水线的 review 步骤需要跨模型审稿达标。</p>
+          <p style={mutedStyle}>
+            还没有审稿轮次。点下方按钮直接跑：宿主当前模型出多路独立评审，Area Chair 合并成元审，数值维度取均值后再反思精炼。
+          </p>
         ) : (
           <div>
             {model.rounds.map((round, index) => {
               const previous = model.rounds[index - 1]
               const trend = previous === undefined ? '' : round.score > previous.score ? ' ▲' : round.score < previous.score ? ' ▼' : ' ─'
               return (
-                <div key={round.round} style={{ ...rowStyle, fontSize: 12 }}>
-                  <span style={monoStyle}>第 {round.round} 轮</span>
-                  <span style={{ fontWeight: 600 }}>{round.score} 分{trend}</span>
-                  <span style={mutedStyle}>评审 {round.reviewer} / 执行 {round.executor}</span>
+                <div key={round.round} style={{ padding: '6px 0', borderTop: index > 0 ? '1px solid rgba(127,127,127,0.15)' : 'none' }}>
+                  <div style={{ ...rowStyle, fontSize: 12 }}>
+                    <span style={monoStyle}>第 {round.round} 轮</span>
+                    <span style={{ fontWeight: 600 }}>{round.score} 分{trend}</span>
+                    {round.decision !== undefined && (
+                      <span style={{ color: round.decision === 'accept' ? '#2e9e5b' : '#c25e5e', fontWeight: 600 }}>
+                        {round.decision === 'accept' ? 'Accept' : 'Reject'}
+                      </span>
+                    )}
+                    {round.ethicalConcerns === true && <span style={{ color: '#c25e5e' }}>伦理标记</span>}
+                    <span style={mutedStyle}>评审 {round.reviewer} / 执行 {round.executor}</span>
+                  </div>
+                  {round.dims !== undefined && (
+                    <div style={{ ...rowStyle, fontSize: 11, ...mutedStyle, marginTop: 2 }}>
+                      <span>可靠 {round.dims.soundness}/4</span>
+                      <span>呈现 {round.dims.presentation}/4</span>
+                      <span>贡献 {round.dims.contribution}/4</span>
+                      <span>原创 {round.dims.originality}/4</span>
+                      <span>总评 {round.dims.overall}/10</span>
+                      {round.reflections !== undefined && <span>反思 {round.reflections} 轮</span>}
+                      {round.spread !== undefined && <span style={{ color: round.spread >= 3 ? '#c25e5e' : undefined }}>审稿分歧 ±{round.spread}</span>}
+                    </div>
+                  )}
                 </div>
               )
             })}
+            <p style={{ ...mutedStyle, fontSize: 11, marginTop: 6 }}>达标线取宿主生效配置（面板显示按 {api.passScore()} 分）；精确判定以 mma_review 为准。</p>
           </div>
         )}
-        <div style={{ marginTop: 10 }}>
+        <div style={{ marginTop: 10, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <ActionButton label="发起下一轮审稿" primary onClick={api.startReview} />
+          {model.rounds.length > 0 && <ActionButton label="生成修改清单" onClick={api.makeFixTasks} />}
         </div>
       </div>
     </div>
@@ -1737,23 +2016,392 @@ function FiguresPanel({ explorer, load, onAskAi, onReplan }: {
 
 // ── 面板外壳 ────────────────────────────────────────────────────────────────
 
+// ── 研究与实验视图（0.7.0） ────────────────────────────────────────────────
+
+type ViewId = 'files' | 'pipeline' | 'research' | 'lab' | 'figures' | 'overview'
+const VIEW_ORDER: ViewId[] = ['files', 'pipeline', 'research', 'lab', 'figures', 'overview']
+
+type IdeaRow = {
+  name: string
+  title: string
+  experiment: string
+  interestingness: number
+  feasibility: number
+  novelty: number
+  novel?: boolean
+  evidence: string[]
+  reflections?: number
+}
+
+type ResearchModel =
+  | { kind: 'no-session' }
+  | { kind: 'no-project' }
+  | { kind: 'ok'; sessionId: string; ideas: IdeaRow[]; direction: string; report: string; hasReport: boolean; libraryTotal: number }
+
+type LabRunRow = {
+  run: number
+  status: 'passed' | 'failed' | 'timeout'
+  exitCode: number | null
+  durationMs: number
+  recordedKeys: string[]
+  change?: string
+  command: string
+  outDir: string
+  stderrTail: string
+  stdoutTail: string
+}
+
+type LabModel =
+  | { kind: 'no-session' }
+  | { kind: 'no-project' }
+  | {
+      kind: 'ok'
+      sessionId: string
+      title: string
+      idea?: string
+      script: string
+      plan: string[]
+      runs: LabRunRow[]
+      completed: boolean
+      consecutiveFailures: number
+      maxRuns: number
+      maxIters: number
+      registryTotal: number
+      ideas: Array<{ name: string; title: string }>
+    }
+
+type IdeaBoardRaw = {
+  archive?: { direction?: unknown; ideas?: Array<Record<string, unknown>> }
+  report?: unknown
+  hasReport?: unknown
+}
+
+function toIdeaRow(raw: Record<string, unknown>): IdeaRow | null {
+  const name = typeof raw.name === 'string' ? raw.name : ''
+  const title = typeof raw.title === 'string' ? raw.title : ''
+  if (name.length === 0 || title.length === 0) return null
+  const numeric = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? value : 5)
+  return {
+    name,
+    title,
+    experiment: typeof raw.experiment === 'string' ? raw.experiment : '',
+    interestingness: numeric(raw.interestingness),
+    feasibility: numeric(raw.feasibility),
+    novelty: numeric(raw.novelty),
+    ...(typeof raw.novel === 'boolean' ? { novel: raw.novel } : {}),
+    evidence: Array.isArray(raw.evidence) ? raw.evidence.filter((key): key is string => typeof key === 'string') : [],
+    ...(typeof raw.reflections === 'number' ? { reflections: raw.reflections } : {}),
+  }
+}
+
+async function loadResearchModel(call: MethodCall): Promise<ResearchModel> {
+  const board = await call<IdeaBoardRaw>('ideaBoard', [])
+  const ideas = (board?.archive?.ideas ?? []).map(toIdeaRow).filter((row): row is IdeaRow => row !== null)
+  return {
+    kind: 'ok',
+    sessionId: '',
+    ideas: ideas.sort((a, b) => b.interestingness + b.feasibility + b.novelty - (a.interestingness + a.feasibility + a.novelty)),
+    direction: typeof board?.archive?.direction === 'string' ? board.archive.direction : '',
+    report: typeof board?.report === 'string' ? board.report : 'reports/IDEA_REPORT.md',
+    hasReport: board?.hasReport === true,
+    libraryTotal: 0,
+  }
+}
+
+type ExperimentBoardRaw = {
+  project?: { title?: unknown }
+  state?: Record<string, unknown> | null
+  limits?: { maxRuns?: unknown; maxIters?: unknown }
+  ideas?: Array<{ name?: unknown; title?: unknown }>
+  registryTotal?: unknown
+}
+
+function toRunRow(raw: unknown): LabRunRow | null {
+  if (typeof raw !== 'object' || raw === null) return null
+  const record = raw as Record<string, unknown>
+  if (typeof record.run !== 'number') return null
+  const status = record.status === 'passed' || record.status === 'timeout' ? record.status : 'failed'
+  return {
+    run: record.run,
+    status,
+    exitCode: typeof record.exitCode === 'number' ? record.exitCode : null,
+    durationMs: typeof record.durationMs === 'number' ? record.durationMs : 0,
+    recordedKeys: Array.isArray(record.recordedKeys) ? record.recordedKeys.filter((key): key is string => typeof key === 'string') : [],
+    ...(typeof record.change === 'string' ? { change: record.change } : {}),
+    command: typeof record.command === 'string' ? record.command : '',
+    outDir: typeof record.outDir === 'string' ? record.outDir : '',
+    stderrTail: typeof record.stderrTail === 'string' ? record.stderrTail : '',
+    stdoutTail: typeof record.stdoutTail === 'string' ? record.stdoutTail : '',
+  }
+}
+
+async function loadLabModel(call: MethodCall): Promise<LabModel> {
+  const board = await call<ExperimentBoardRaw>('experimentBoard', [])
+  const state = board?.state ?? null
+  const runs = Array.isArray(state?.runs) ? (state.runs as unknown[]).map(toRunRow).filter((row): row is LabRunRow => row !== null) : []
+  const ideas = (board?.ideas ?? [])
+    .map((idea) => (typeof idea?.name === 'string' ? { name: idea.name, title: typeof idea.title === 'string' ? idea.title : idea.name } : null))
+    .filter((idea): idea is { name: string; title: string } => idea !== null)
+  return {
+    kind: 'ok',
+    sessionId: '',
+    title: typeof board?.project?.title === 'string' ? board.project.title : '未命名项目',
+    ...(typeof state?.idea === 'string' ? { idea: state.idea } : {}),
+    script: typeof state?.script === 'string' ? state.script : '',
+    plan: Array.isArray(state?.plan) ? (state.plan as unknown[]).filter((item): item is string => typeof item === 'string') : [],
+    runs,
+    completed: state?.completed === true,
+    consecutiveFailures: typeof state?.consecutiveFailures === 'number' ? state.consecutiveFailures : 0,
+    maxRuns: typeof board?.limits?.maxRuns === 'number' ? board.limits.maxRuns : 5,
+    maxIters: typeof board?.limits?.maxIters === 'number' ? board.limits.maxIters : 4,
+    registryTotal: typeof board?.registryTotal === 'number' ? board.registryTotal : 0,
+    ideas,
+  }
+}
+
+const SCORE_COLOR = (value: number): string => (value >= 8 ? '#2e9e5b' : value >= 5 ? '#d4a017' : '#c25e5e')
+const VERDICT_LABEL: Record<string, string> = { novel: '新颖', clash: '撞车', unknown: '未判定' }
+
+function verdictOf(idea: IdeaRow): 'novel' | 'clash' | 'unknown' {
+  return idea.novel === true ? 'novel' : idea.novel === false ? 'clash' : 'unknown'
+}
+
+/** 研究页：想法生成、精炼、删除，逐条新颖性判定，以及文献检索入口。全部按钮直连宿主，不需要和 AI 对话。 */
+function ResearchPanel({ model, api }: { model: ResearchModel; api: PanelApi }) {
+  const [reportText, setReportText] = React.useState<string | null>(null)
+  if (model.kind === 'no-session') {
+    return <div style={{ padding: 24, fontSize: 13, opacity: 0.7 }}>还没有可用的会话。先新建一个以项目目录为工作区的会话。</div>
+  }
+  if (model.kind === 'no-project') {
+    return (
+      <div style={{ padding: 24, fontSize: 13, opacity: 0.7 }}>
+        当前工作区还没有初始化项目。初始化后即可在此生成想法与验证新颖性。
+        <div style={{ marginTop: 16 }}>
+          <ActionButton label="初始化项目" primary onClick={() => void api.startInit()} />
+        </div>
+      </div>
+    )
+  }
+
+  const pending = model.ideas.filter((idea) => idea.novel === undefined).length
+  return (
+    <div style={{ padding: '12px 16px', fontSize: 13, maxWidth: 900 }}>
+      <div style={cardStyle}>
+        <p style={titleStyle}>想法生成</p>
+        <p style={{ ...mutedStyle, margin: '0 0 10px' }}>
+          宿主当前模型出题并做多轮反思；已有想法会整体回喂，所以重复点不会出重复题。产物写进 <code>.mma/ideas.json</code> 与 <code>{model.report}</code>。
+        </p>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <ActionButton label="生成想法" primary onClick={api.generateIdeas} />
+          <ActionButton label="检索文献入库" onClick={api.searchLibrary} />
+          {model.hasReport && (
+            <ActionButton
+              label={reportText === null ? '看 IDEA_REPORT' : '收起报告'}
+              onClick={() => {
+                if (reportText !== null) {
+                  setReportText(null)
+                  return
+                }
+                void api.explorer.readWholeText(model.report).then((text) => setReportText(text ?? '（读不到报告文件）'))
+              }}
+            />
+          )}
+        </div>
+        {model.direction.length > 0 && <div style={{ ...mutedStyle, marginTop: 8 }}>上轮研究方向：{model.direction}</div>}
+        {reportText !== null && <pre style={logStyle}>{reportText}</pre>}
+      </div>
+
+      <div style={cardStyle}>
+        <p style={titleStyle}>
+          想法清单（{model.ideas.length} 条{pending > 0 ? `，${pending} 条待判定` : ''}）
+        </p>
+        {model.ideas.length === 0 ? (
+          <p style={mutedStyle}>还没有想法。点上方「生成想法」，或按 guides/ideation.md 的三条约束手工登记一条。</p>
+        ) : (
+          <div style={{ maxHeight: 520, overflowY: 'auto' }}>
+            {model.ideas.map((idea, index) => {
+              const verdict = verdictOf(idea)
+              const total = idea.interestingness + idea.feasibility + idea.novelty
+              return (
+                <div key={idea.name} style={{ padding: '8px 0', borderTop: index > 0 ? '1px solid rgba(127,127,127,0.15)' : 'none' }}>
+                  <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' }}>
+                    <span style={{ fontWeight: 600 }}>{index + 1}. {idea.title}</span>
+                    <span style={{ ...monoStyle, opacity: 0.55 }}>{idea.name}</span>
+                    <span style={{ fontSize: 11, border: '1px solid rgba(127,127,127,0.4)', borderRadius: 999, padding: '0 7px', color: verdict === 'clash' ? '#c25e5e' : verdict === 'novel' ? '#2e9e5b' : undefined }}>
+                      {VERDICT_LABEL[verdict]}
+                    </span>
+                    <span style={{ ...mutedStyle, marginLeft: 'auto' }}>总分 {total}</span>
+                  </div>
+                  <div style={{ ...rowStyle, marginTop: 4, fontSize: 12 }}>
+                    <span title="重要性" style={{ color: SCORE_COLOR(idea.interestingness) }}>重要 {idea.interestingness}</span>
+                    <span title="可行性" style={{ color: SCORE_COLOR(idea.feasibility) }}>可行 {idea.feasibility}</span>
+                    <span title="新颖性" style={{ color: SCORE_COLOR(idea.novelty) }}>新颖 {idea.novelty}</span>
+                    {idea.reflections !== undefined && <span style={mutedStyle}>反思 {idea.reflections} 轮</span>}
+                    {idea.evidence.length > 0 && <span style={mutedStyle}>依据 {idea.evidence.length} 篇</span>}
+                  </div>
+                  {idea.experiment.length > 0 && (
+                    <div style={{ fontSize: 12, opacity: 0.72, marginTop: 4, lineHeight: 1.5, maxHeight: 60, overflow: 'hidden' }}>{idea.experiment}</div>
+                  )}
+                  <div style={{ display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
+                    <ActionButton label="新颖性验证" small primary onClick={() => api.checkNovelty(idea.name)} />
+                    <ActionButton label="精炼" small onClick={() => api.refineIdea(idea.name)} />
+                    <ActionButton label="设为实验目标" small onClick={() => api.bindIdea(idea.name)} />
+                    <ActionButton label="删除" small onClick={() => api.removeIdea(idea.name)} />
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+const RUN_STATUS_LABEL: Record<LabRunRow['status'], string> = { passed: '通过', failed: '失败', timeout: '超时' }
+const RUN_STATUS_COLOR: Record<LabRunRow['status'], string> = { passed: '#2e9e5b', failed: '#c25e5e', timeout: '#d4a017' }
+
+/** 实验页：一键推进「改码 → 沙箱运行 → 收结果 → 写报告」，带每轮日志与失败现场。 */
+function LabPanel({ model, api }: { model: LabModel; api: PanelApi }) {
+  const [openRun, setOpenRun] = React.useState<number | null>(null)
+  if (model.kind === 'no-session') {
+    return <div style={{ padding: 24, fontSize: 13, opacity: 0.7 }}>还没有可用的会话。先新建一个以项目目录为工作区的会话。</div>
+  }
+  if (model.kind === 'no-project') {
+    return (
+      <div style={{ padding: 24, fontSize: 13, opacity: 0.7 }}>
+        当前工作区还没有初始化项目，也就没有实验档案。
+        <div style={{ marginTop: 16 }}>
+          <ActionButton label="初始化项目" primary onClick={() => void api.startInit()} />
+        </div>
+      </div>
+    )
+  }
+
+  const passed = model.runs.filter((run) => run.status === 'passed').length
+  const blocked = model.consecutiveFailures >= model.maxIters
+  return (
+    <div style={{ padding: '12px 16px', fontSize: 13, maxWidth: 900 }}>
+      <div style={{ ...cardStyle, borderColor: blocked ? 'rgba(194,94,94,0.6)' : undefined }}>
+        <p style={titleStyle}>实验闭环</p>
+        <div style={{ ...rowStyle, ...mutedStyle }}>
+          <span>脚本 <code>{model.script || '未指定'}</code></span>
+          <span>·</span>
+          <span>{model.runs.length}/{model.maxRuns} 次运行（{passed} 通过）</span>
+          <span>·</span>
+          <span>登记指标 {model.registryTotal} 个</span>
+          {model.idea !== undefined && <span>· 绑定想法 <code>{model.idea}</code></span>}
+        </div>
+        {model.script.length === 0 ? (
+          <p style={{ ...mutedStyle, marginTop: 8 }}>
+            <code>{model.title}</code> 的代码目录里没有可运行的实验脚本。先放一个进 <code>code/</code>，或在「规划实验」里手动指定。
+          </p>
+        ) : blocked ? (
+          <p style={{ color: '#c25e5e', fontSize: 12, marginTop: 8 }}>
+            已连续失败 {model.consecutiveFailures} 次，停在人工介入点。展开最后一次运行的 stderr 看现场，改完脚本再强制续跑。
+          </p>
+        ) : null}
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10 }}>
+          <ActionButton label="跑下一步" primary onClick={() => api.stepExperiment()} />
+          <ActionButton label="规划实验" onClick={api.planExperiments} />
+          {model.runs.length > 0 && <ActionButton label="生成论文素材" onClick={api.experimentNotes} />}
+          {model.completed && <ActionButton label="重新开启" onClick={api.reopenExperiment} />}
+          {blocked && <ActionButton label="强制再跑一次" onClick={() => api.stepExperiment({ force: true })} />}
+        </div>
+      </div>
+
+      {model.plan.length > 0 && (
+        <div style={cardStyle}>
+          <p style={titleStyle}>实验计划</p>
+          {model.plan.map((item, index) => (
+            <div key={`${index}-${item.slice(0, 12)}`} style={{ ...rowStyle, fontSize: 12 }}>
+              <span style={{ ...monoStyle, opacity: 0.55 }}>{String(index + 1).padStart(2, '0')}</span>
+              <span style={{ flex: 1, minWidth: 0 }}>{item}</span>
+              {index < model.runs.length && <span style={{ color: '#2e9e5b', fontSize: 11 }}>已跑</span>}
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div style={cardStyle}>
+        <p style={titleStyle}>运行记录（{model.runs.length}）</p>
+        {model.runs.length === 0 ? (
+          <p style={mutedStyle}>还没有运行。命令固定为 <code>python {model.script || 'code/experiment.py'} --out_dir=results/run_N</code>，只允许写项目目录。</p>
+        ) : (
+          [...model.runs].reverse().map((run) => (
+            <div key={run.run} style={{ padding: '6px 0', borderTop: '1px solid rgba(127,127,127,0.15)' }}>
+              <div style={{ ...rowStyle, cursor: 'pointer' }} onClick={() => setOpenRun(openRun === run.run ? null : run.run)}>
+                <span style={{ ...monoStyle, opacity: 0.6 }}>#{run.run}</span>
+                <span style={{ color: RUN_STATUS_COLOR[run.status], fontWeight: 600 }}>{RUN_STATUS_LABEL[run.status]}</span>
+                <span style={mutedStyle}>{(run.durationMs / 1000).toFixed(1)}s · exit {String(run.exitCode)}</span>
+                <span style={{ ...mutedStyle, flex: 1, minWidth: 0 }}>{run.change ?? ''}</span>
+                <span style={{ ...monoStyle, fontSize: 11, opacity: 0.6 }}>{run.recordedKeys.length} 指标 · {openRun === run.run ? '收起' : '日志'}</span>
+              </div>
+              {run.recordedKeys.length > 0 && (
+                <div style={{ ...mutedStyle, ...monoStyle, fontSize: 11, marginTop: 2 }}>{run.recordedKeys.join('、')}</div>
+              )}
+              {openRun === run.run && (
+                <div style={{ marginTop: 6 }}>
+                  <div style={{ ...monoStyle, fontSize: 11, opacity: 0.7 }}>$ {run.command}</div>
+                  {run.stdoutTail.length > 0 && <pre style={logStyle}>{run.stdoutTail}</pre>}
+                  {run.stderrTail.length > 0 && <pre style={{ ...logStyle, color: '#c25e5e' }}>{run.stderrTail}</pre>}
+                  {run.stdoutTail.length === 0 && run.stderrTail.length === 0 && <div style={mutedStyle}>没有捕获到输出。</div>}
+                </div>
+              )}
+            </div>
+          ))
+        )}
+      </div>
+    </div>
+  )
+}
+
+const logStyle: React.CSSProperties = {
+  margin: '4px 0 0',
+  padding: '6px 8px',
+  borderRadius: 6,
+  background: 'rgba(127,127,127,0.1)',
+  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+  fontSize: 11,
+  lineHeight: 1.45,
+  whiteSpace: 'pre-wrap',
+  wordBreak: 'break-all',
+  maxHeight: 180,
+  overflowY: 'auto',
+}
+
 type PanelApi = {
   overview: () => Promise<PanelModel>
   pipeline: () => Promise<PipelineModel>
   figures: (signal?: AbortSignal) => Promise<{ sessionId: string; items: FigureItem[] } | null>
+  research: () => Promise<ResearchModel>
+  lab: () => Promise<LabModel>
   explorer: ExplorerApi
-  startInit: () => void
+  startInit: () => Promise<void>
   startCheck: () => void
   recordValue: () => void
   addTerm: () => void
   addLibrary: () => void
+  searchLibrary: () => void
   setupTranslate: () => void
   startTranslate: () => void
   startWorkflow: () => void
   approveGate: (step: string) => void
   reviseGate: (step: string) => void
   startReview: () => void
+  makeFixTasks: () => void
+  generateIdeas: () => void
+  refineIdea: (name: string) => void
+  removeIdea: (name: string) => void
+  checkNovelty: (name: string) => void
+  bindIdea: (name: string) => void
+  planExperiments: () => void
+  stepExperiment: (input?: { note?: string; skipCodeChange?: boolean; force?: boolean }) => void
+  experimentNotes: () => void
+  reopenExperiment: () => void
   replanFigure: (path: string) => void
+  /** 生效配置里的审稿达标线；读不到时回退 80 */
+  passScore: () => number
 }
 
 function PanelIcon() {
@@ -1767,9 +2415,12 @@ function PanelIcon() {
 }
 
 function MathModelPanel(props: { api: PanelApi }) {
-  const [view, setView] = React.useState<'files' | 'pipeline' | 'figures' | 'overview'>('files')
+  const [view, setView] = React.useState<ViewId>('files')
   const [model, setModel] = React.useState<PanelModel | null>(null)
   const [pipeline, setPipeline] = React.useState<PipelineModel | null>(null)
+  const [research, setResearch] = React.useState<ResearchModel | null>(null)
+  const [lab, setLab] = React.useState<LabModel | null>(null)
+  const [form, setForm] = React.useState<FormRequest | null>(null)
   const [error, setError] = React.useState<string | null>(null)
   const [notice, setNotice] = React.useState<string | null>(null)
   const [checkResult, setCheckResult] = React.useState<PanelCheckResult | null>(null)
@@ -1796,6 +2447,20 @@ function MathModelPanel(props: { api: PanelApi }) {
       .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)))
   }, [props.api])
 
+  const reloadResearch = React.useCallback(() => {
+    props.api
+      .research()
+      .then((loaded) => setResearch(loaded))
+      .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)))
+  }, [props.api])
+
+  const reloadLab = React.useCallback(() => {
+    props.api
+      .lab()
+      .then((loaded) => setLab(loaded))
+      .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)))
+  }, [props.api])
+
   React.useEffect(() => {
     reloadOverview()
   }, [reloadOverview])
@@ -1804,6 +2469,8 @@ function MathModelPanel(props: { api: PanelApi }) {
     const changed = () => {
       reloadOverview()
       if (view === 'pipeline') reloadPipeline()
+      if (view === 'research') reloadResearch()
+      if (view === 'lab') reloadLab()
     }
     const failed = (event: Event) => {
       setError((event as CustomEvent<string>).detail)
@@ -1814,21 +2481,26 @@ function MathModelPanel(props: { api: PanelApi }) {
       setError(null)
     }
     const checked = (event: Event) => setCheckResult((event as CustomEvent<PanelCheckResult>).detail)
+    const opened = (event: Event) => setForm((event as CustomEvent<FormRequest>).detail)
     window.addEventListener('mathmodel:changed', changed)
     window.addEventListener('mathmodel:error', failed)
     window.addEventListener('mathmodel:notice', message)
     window.addEventListener('mathmodel:check', checked)
+    window.addEventListener('mathmodel:form', opened)
     return () => {
       window.removeEventListener('mathmodel:changed', changed)
       window.removeEventListener('mathmodel:error', failed)
       window.removeEventListener('mathmodel:notice', message)
       window.removeEventListener('mathmodel:check', checked)
+      window.removeEventListener('mathmodel:form', opened)
     }
-  }, [reloadOverview, reloadPipeline, view])
+  }, [reloadOverview, reloadPipeline, reloadResearch, reloadLab, view])
 
   React.useEffect(() => {
     if (view === 'pipeline') reloadPipeline()
-  }, [reloadPipeline, view])
+    if (view === 'research') reloadResearch()
+    if (view === 'lab') reloadLab()
+  }, [reloadPipeline, reloadResearch, reloadLab, view])
 
   // 会话切换轮询：主列换会话后 5 秒内跟随（explorer 自己监听 sessionId 变化重载树）。
   const [, setSessionTick] = React.useState(0)
@@ -1837,9 +2509,11 @@ function MathModelPanel(props: { api: PanelApi }) {
       setSessionTick((tick) => tick + 1)
       if (view === 'overview') reloadOverview()
       if (view === 'pipeline') reloadPipeline()
+      if (view === 'research') reloadResearch()
+      if (view === 'lab') reloadLab()
     }, 5000)
     return () => window.clearInterval(timer)
-  }, [reloadOverview, reloadPipeline, view])
+  }, [reloadOverview, reloadPipeline, reloadResearch, reloadLab, view])
 
   const stageStrip =
     model?.kind === 'ok' ? (
@@ -1853,19 +2527,19 @@ function MathModelPanel(props: { api: PanelApi }) {
       </span>
     ) : null
 
-  const VIEW_LABEL = { files: '文件', pipeline: '流水线', figures: '图表库', overview: '总览' } as const
+  const VIEW_LABEL: Record<ViewId, string> = { files: '文件', pipeline: '流水线', research: '研究', lab: '实验', figures: '图表库', overview: '总览' }
   const header = (
     <div style={{ display: 'flex', alignItems: 'center', padding: '8px 14px', borderBottom: '1px solid rgba(127,127,127,0.25)', flexWrap: 'wrap' }}>
       <span style={{ fontSize: 14, fontWeight: 600 }}>数模论文</span>
       {stageStrip}
       <span style={{ flex: 1 }} />
       <span style={{ display: 'inline-flex', gap: 2, border: '1px solid rgba(127,127,127,0.35)', borderRadius: 8, overflow: 'hidden' }}>
-        {(['files', 'pipeline', 'figures', 'overview'] as const).map((name) => (
+        {VIEW_ORDER.map((name) => (
           <span
             key={name}
             onClick={() => setView(name)}
             style={{
-              padding: '3px 12px',
+              padding: '3px 10px',
               fontSize: 12,
               cursor: 'pointer',
               background: view === name ? 'rgba(127,127,127,0.16)' : 'transparent',
@@ -1892,6 +2566,10 @@ function MathModelPanel(props: { api: PanelApi }) {
     )
   } else if (view === 'pipeline') {
     body = pipeline === null ? <div style={{ padding: 24, fontSize: 13, opacity: 0.6 }}>正在读取流水线…</div> : <PipelinePanel model={pipeline} api={props.api} />
+  } else if (view === 'research') {
+    body = research === null ? <div style={{ padding: 24, fontSize: 13, opacity: 0.6 }}>正在读取想法档案…</div> : <ResearchPanel model={research} api={props.api} />
+  } else if (view === 'lab') {
+    body = lab === null ? <div style={{ padding: 24, fontSize: 13, opacity: 0.6 }}>正在读取实验档案…</div> : <LabPanel model={lab} api={props.api} />
   } else if (model === null) {
     body = <div style={{ padding: 24, fontSize: 13, opacity: 0.6 }}>正在读取项目状态…</div>
   } else {
@@ -1927,6 +2605,7 @@ function MathModelPanel(props: { api: PanelApi }) {
           没有绑定会话：新建一个以项目目录为工作区的会话后，文件树会出现。
         </div>
       )}
+      {form !== null && <FormDialog request={form} onClose={() => setForm(null)} />}
     </div>
   )
 }
@@ -1945,6 +2624,54 @@ export async function apply(ctx: PanelContext): Promise<() => Promise<void>> {
   }
 
   const call = <T,>(method: string, args: unknown[]): Promise<T> => callRemote<T>(ctx.remote, method, args)
+
+  /**
+   * 生效配置：宿主把 profile 里覆盖后的值回读过来，面板不再硬编码达标线与各上限。
+   * 拿不到就用与宿主默认一致的值，面板照样能显示与操作。
+   */
+  const settings = {
+    passScore: 80,
+    reviewEnsemble: 3,
+    ideaCount: 6,
+    ideaReflections: 3,
+    noveltyRounds: 6,
+    searchLimit: 10,
+    literatureEngine: 'semanticscholar',
+  }
+  void call<{ options?: Record<string, unknown> }>('settings', [])
+    .then((result) => {
+      const options = result?.options ?? {}
+      const read = (key: string, fallback: number): number => (typeof options[key] === 'number' ? (options[key] as number) : fallback)
+      settings.passScore = read('reviewPassScore', settings.passScore)
+      settings.reviewEnsemble = read('reviewEnsemble', settings.reviewEnsemble)
+      settings.ideaCount = read('ideaCount', settings.ideaCount)
+      settings.ideaReflections = read('ideaReflections', settings.ideaReflections)
+      settings.noveltyRounds = read('noveltyRounds', settings.noveltyRounds)
+      settings.searchLimit = read('searchLimit', settings.searchLimit)
+      if (typeof options.literatureEngine === 'string') settings.literatureEngine = options.literatureEngine
+      window.dispatchEvent(new CustomEvent('mathmodel:notice', { detail: `审稿达标线 ${settings.passScore} 分` }))
+    })
+    .catch(() => undefined)
+
+  /** 已绑定 projectDir 的调用器。用 function 表达式而不是箭头泛型：.tsx 里 `<T>` 会被当成 JSX。 */
+  const scopedCall = (): MethodCall => {
+    const projectDir = requireProjectDir(ctx)
+    return function scoped<T>(method: string, args: unknown[]): Promise<T> {
+      return call<T>(method, [projectDir, ...args])
+    }
+  }
+
+  /** 新视图的数据源都走 Remote：项目没初始化时回落成 no-project，让界面给出一键初始化的入口。 */
+  const projectCall = async <T,>(run: (callBound: MethodCall) => Promise<T>): Promise<T | { kind: 'no-project' } | { kind: 'no-session' }> => {
+    if (currentSessionId(ctx.sessions) === null) return { kind: 'no-session' }
+    try {
+      return await run(scopedCall())
+    } catch (error) {
+      if (isNotInitialized(error)) return { kind: 'no-project' }
+      notifyError(error)
+      return { kind: 'no-project' }
+    }
+  }
   const explorer: ExplorerApi = {
     gateway: ctx.remote.workspaceFiles,
     session: () => currentSessionId(ctx.sessions),
@@ -2036,16 +2763,74 @@ export async function apply(ctx: PanelContext): Promise<() => Promise<void>> {
       if (project === null) return { sessionId, items: [] }
       return { sessionId, items: await listFigures(gateway, sessionId, project, signal) }
     },
+    research: () => projectCall((callBound) => loadResearchModel(callBound)),
+    lab: () => projectCall((callBound) => loadLabModel(callBound)),
     explorer,
-    startInit: () => {
+    passScore: () => settings.passScore,
+    /**
+     * 一次「探测 → 预填 → 确认」，取代原来的四连 window.prompt。
+     * 探测出的引擎、语言、标题已经填在表单里，用户通常直接点确定就能建好骨架。
+     */
+    startInit: async () => {
       try {
         const projectDir = requireProjectDir(ctx)
-        const title = window.prompt('项目标题', '未命名项目')
-        if (title === null || title.trim().length === 0) return
-        const kind = window.prompt('项目类型：contest=数学建模竞赛，paper=科研论文', 'contest') === 'paper' ? 'paper' : 'contest'
-        const language = window.prompt('论文语言：zh=中文，en=英文', 'zh') === 'en' ? 'en' : 'zh'
-        const engine = window.prompt('排版引擎：typst、latex、markdown', 'typst') ?? 'typst'
-        runPanelTask(call('init', [projectDir, { kind, title: title.trim(), language, engine }]))
+        notifyBusy('正在探测工作区…')
+        const probe = await call<ProbeRaw>('probe', [projectDir]).catch((error: unknown) => {
+          notifyError(error)
+          return null
+        })
+        if (probe === null) return
+        const fields: FormField[] = [
+          { name: 'title', label: '项目标题', initial: probe.suggestedTitle, required: true, hint: '探测自正文标题或目录名' },
+          {
+            name: 'kind',
+            label: '项目类型',
+            kind: 'select',
+            initial: probe.kindSuggested,
+            options: [
+              { value: 'contest', label: '数学建模竞赛' },
+              { value: 'paper', label: '科研论文' },
+            ],
+            hint: probe.looksLikeContest ? '正文里有「问题一 / Problem A」一类线索，默认按竞赛' : '没找到赛题线索，默认按科研论文',
+          },
+          {
+            name: 'engine',
+            label: '排版引擎',
+            kind: 'select',
+            initial: probe.engine ?? 'typst',
+            options: [
+              { value: 'typst', label: 'Typst（main.typ）' },
+              { value: 'latex', label: 'LaTeX / xelatex（main.tex）' },
+              { value: 'markdown', label: 'Markdown（paper.md）' },
+            ],
+            hint: probe.engine === null ? '没检测到源文件，先用 Typst' : `检测到 ${probe.engine} 系源文件`,
+          },
+          {
+            name: 'language',
+            label: '论文语言',
+            kind: 'select',
+            initial: probe.language,
+            options: [
+              { value: 'zh', label: '中文' },
+              { value: 'en', label: '英文' },
+            ],
+          },
+          { name: 'contest', label: '赛事标识（科研可留空）', placeholder: 'cumcm / mcm-icm' },
+          { name: 'subProblems', label: '子问题数（可留空）', kind: 'number', placeholder: '3' },
+        ]
+        const values = await askForm('初始化项目', fields, '创建骨架')
+        if (values === null) return
+        const input: Record<string, unknown> = {
+          kind: values.kind,
+          title: fieldText(values, 'title'),
+          language: values.language,
+          engine: values.engine,
+        }
+        const contest = fieldText(values, 'contest')
+        const subProblems = Number(fieldText(values, 'subProblems'))
+        if (contest.length > 0) input.contest = contest
+        if (fieldText(values, 'subProblems').length > 0 && Number.isInteger(subProblems) && subProblems >= 1) input.subProblems = subProblems
+        runPanelTask(call('init', [projectDir, input]).then(() => notify('项目骨架已就绪')))
       } catch (error) {
         notifyError(error)
       }
@@ -2066,16 +2851,22 @@ export async function apply(ctx: PanelContext): Promise<() => Promise<void>> {
     recordValue: () => {
       try {
         const projectDir = requireProjectDir(ctx)
-        const key = window.prompt('数值键（小写，如 p1.rmse）', 'p1.result')
-        if (key === null || key.trim().length === 0) return
-        const label = window.prompt('数值名称', '关键结果')
-        if (label === null || label.trim().length === 0) return
-        const raw = window.prompt('数值', '0')
-        if (raw === null || raw.trim().length === 0) return
-        const source = window.prompt('来源脚本（相对项目根）', 'code/main.py')
-        if (source === null || source.trim().length === 0) return
-        const value = Number(raw)
-        runPanelTask(call('record', [projectDir, [{ key: key.trim(), label: label.trim(), value: Number.isFinite(value) ? value : raw, source: source.trim() }]]))
+        void (async () => {
+          const values = await askForm('登记数值', [
+            { name: 'key', label: '数值键', initial: 'p1.result', required: true, hint: '小写，如 p1.rmse；同键覆盖' },
+            { name: 'label', label: '数值名称', initial: '关键结果', required: true },
+            { name: 'value', label: '数值', kind: 'number', initial: '0', required: true },
+            { name: 'unit', label: '单位（可留空）' },
+            { name: 'source', label: '来源脚本', initial: 'code/main.py', required: true, hint: '相对项目根' },
+          ], '登记')
+          if (values === null) return
+          const raw = fieldText(values, 'value')
+          const numeric = Number(raw)
+          const entry: Record<string, unknown> = { key: fieldText(values, 'key'), label: fieldText(values, 'label'), value: Number.isFinite(numeric) ? numeric : raw, source: fieldText(values, 'source') }
+          const unit = fieldText(values, 'unit')
+          if (unit.length > 0) entry.unit = unit
+          runPanelTask(call('record', [projectDir, [entry]]).then(() => notify(`已登记 ${String(entry.key)}`)))
+        })()
       } catch (error) {
         notifyError(error)
       }
@@ -2083,11 +2874,18 @@ export async function apply(ctx: PanelContext): Promise<() => Promise<void>> {
     addTerm: () => {
       try {
         const projectDir = requireProjectDir(ctx)
-        const term = window.prompt('源文术语')
-        if (term === null || term.trim().length === 0) return
-        const translation = window.prompt('规定译法')
-        if (translation === null || translation.trim().length === 0) return
-        runPanelTask(call('glossary', [projectDir, [{ term: term.trim(), translation: translation.trim() }]]))
+        void (async () => {
+          const values = await askForm('添加术语', [
+            { name: 'term', label: '源文术语', required: true },
+            { name: 'translation', label: '规定译法', required: true },
+            { name: 'note', label: '备注（可留空）' },
+          ], '登记')
+          if (values === null) return
+          const entry: Record<string, unknown> = { term: fieldText(values, 'term'), translation: fieldText(values, 'translation') }
+          const note = fieldText(values, 'note')
+          if (note.length > 0) entry.note = note
+          runPanelTask(call('glossary', [projectDir, [entry]]).then(() => notify(`已登记术语 ${String(entry.term)}`)))
+        })()
       } catch (error) {
         notifyError(error)
       }
@@ -2095,21 +2893,86 @@ export async function apply(ctx: PanelContext): Promise<() => Promise<void>> {
     addLibrary: () => {
       try {
         const projectDir = requireProjectDir(ctx)
-        const key = window.prompt('文献键（如 smith2024deep）')
-        if (key === null || key.trim().length === 0) return
-        const title = window.prompt('文献标题')
-        if (title === null || title.trim().length === 0) return
-        const authors = window.prompt('作者（逗号分隔）', 'Smith')
-        if (authors === null || authors.trim().length === 0) return
-        const year = Number(window.prompt('年份', String(new Date().getFullYear())))
-        const file = window.prompt('文献文件路径（可留空）', '')
-        runPanelTask(call('library', [projectDir, [{
-          key: key.trim(),
-          title: title.trim(),
-          authors: authors.split(/[,，]/).map((item) => item.trim()).filter(Boolean),
-          year,
-          ...(file !== null && file.trim().length > 0 ? { file: file.trim() } : {}),
-        }]]))
+        void (async () => {
+          const year = String(new Date().getFullYear())
+          const values = await askForm('登记文献', [
+            { name: 'title', label: '文献标题', required: true },
+            { name: 'authors', label: '作者（逗号分隔）', required: true, placeholder: 'Smith, Lee' },
+            { name: 'year', label: '年份', kind: 'number', initial: year, required: true },
+            { name: 'key', label: '文献键（留空自动生成）', hint: '小写字母数字，如 smith2024deep' },
+            { name: 'venue', label: '期刊/会议（可留空）' },
+            { name: 'doi', label: 'DOI（可留空）', placeholder: '10.xxxx/abcd' },
+            { name: 'file', label: '文献文件路径（可留空）', placeholder: 'library/smith2024deep.pdf' },
+          ], '登记')
+          if (values === null) return
+          const title = fieldText(values, 'title')
+          const authors = fieldText(values, 'authors').split(/[,，]/).map((item) => item.trim()).filter(Boolean)
+          const entry = {
+            key: fieldText(values, 'key').length > 0 ? fieldText(values, 'key') : autoKey(title, values.year),
+            title,
+            authors: authors.length > 0 ? authors : ['Unknown'],
+            year: Number(values.year),
+            ...pickField(values, 'venue'),
+            ...pickField(values, 'doi'),
+            ...pickField(values, 'file'),
+          }
+          runPanelTask(call('library', [projectDir, [entry]]).then(() => notify(`已登记 ${entry.key}`)))
+        })()
+      } catch (error) {
+        notifyError(error)
+      }
+    },
+    /** 面板直接检索 Semantic Scholar / OpenAlex，选中即入库——不必让 AI 代查代填。 */
+    searchLibrary: () => {
+      try {
+        const projectDir = requireProjectDir(ctx)
+        void (async () => {
+          const values = await askForm('检索文献', [
+            { name: 'query', label: '检索词', required: true, placeholder: 'layer-wise learning rate transformer' },
+            {
+              name: 'engine',
+              label: '检索引擎',
+              kind: 'select',
+              initial: settings.literatureEngine,
+              options: [
+                { value: 'semanticscholar', label: 'Semantic Scholar（含 bibtex）' },
+                { value: 'openalex', label: 'OpenAlex（限流宽松）' },
+              ],
+            },
+            { name: 'limit', label: '取回条数', kind: 'number', initial: String(settings.searchLimit) },
+          ], '检索')
+          if (values === null) return
+          const limit = Number(values.limit)
+          notifyBusy('正在检索文献…')
+          const result = await call<{ papers: Array<{ key: string; title: string; authors: string[]; year: number; venue?: string; doi?: string; registered: boolean }> }>(
+            'searchLiterature',
+            [projectDir, { query: fieldText(values, 'query'), engine: values.engine, limit: Number.isFinite(limit) ? limit : undefined }],
+          )
+          window.dispatchEvent(new CustomEvent('mathmodel:notice', { detail: `检索到 ${result.papers.length} 篇，在「研究」页勾选入库` }))
+          const picked = result.papers.slice(0, 8)
+          if (picked.length === 0) return
+          const pickedValues = await askForm(
+            '选择要入库的文献（填序号，逗号分隔；留空取消）',
+            [
+              {
+                name: 'indexes',
+                label: picked.map((paper, index) => `${index + 1}. ${paper.title}（${paper.authors[0] ?? '?'} ${String(paper.year)}）${paper.registered ? ' [已在库]' : ''}`).join('\n'),
+                kind: 'area',
+                placeholder: '1,3',
+                required: true,
+              },
+            ],
+            '入库',
+          )
+          if (pickedValues === null) return
+          const wanted = pickedValues.indexes
+            .split(/[,，\s]+/)
+            .map((item) => Number(item) - 1)
+            .filter((index) => Number.isInteger(index) && index >= 0 && index < picked.length)
+            .map((index) => picked[index])
+          if (wanted.length === 0) return
+          runPanelTask(call<{ stored: number }>('registerPapers', [projectDir, wanted]).then((stored) => notify(`已登记 ${stored.stored} 篇文献`)))
+        })()
       } catch (error) {
         notifyError(error)
       }
@@ -2117,13 +2980,38 @@ export async function apply(ctx: PanelContext): Promise<() => Promise<void>> {
     setupTranslate: () => {
       try {
         const projectDir = requireProjectDir(ctx)
-        const source = window.prompt('源文路径（文件或目录）', 'paper/source.md')
-        if (source === null || source.trim().length === 0) return
-        const target = window.prompt('译文路径（文件或目录）', 'paper/target.md')
-        if (target === null || target.trim().length === 0) return
-        const targetLang = window.prompt('译文语言：zh=中文，en=英文', 'zh') === 'en' ? 'en' : 'zh'
-        const engine = window.prompt('排版引擎：typst、latex、markdown', 'markdown') ?? 'markdown'
-        runPanelTask(call('translateWorkspace', [projectDir, { source: source.trim(), target: target.trim(), targetLang, engine }]))
+        void (async () => {
+          const values = await askForm('建立翻译工作区', [
+            { name: 'source', label: '源文路径（文件或目录）', initial: 'paper/source.md', required: true },
+            { name: 'target', label: '译文路径（文件或目录）', initial: 'paper/target.md', required: true },
+            {
+              name: 'targetLang',
+              label: '译文语言',
+              kind: 'select',
+              initial: 'zh',
+              options: [
+                { value: 'zh', label: '译成中文' },
+                { value: 'en', label: '译成英文' },
+              ],
+            },
+            {
+              name: 'engine',
+              label: '排版引擎',
+              kind: 'select',
+              initial: 'markdown',
+              options: [
+                { value: 'typst', label: 'Typst' },
+                { value: 'latex', label: 'LaTeX' },
+                { value: 'markdown', label: 'Markdown' },
+              ],
+            },
+          ], '建立')
+          if (values === null) return
+          runPanelTask(
+            call('translateWorkspace', [projectDir, { source: fieldText(values, 'source'), target: fieldText(values, 'target'), targetLang: values.targetLang, engine: values.engine }])
+              .then(() => notify('翻译工作区已建立')),
+          )
+        })()
       } catch (error) {
         notifyError(error)
       }
@@ -2131,9 +3019,9 @@ export async function apply(ctx: PanelContext): Promise<() => Promise<void>> {
     startTranslate: () => {
       try {
         const projectDir = requireProjectDir(ctx)
-        window.dispatchEvent(new CustomEvent('mathmodel:notice', { detail: '正在调用宿主当前模型翻译下一节…' }))
+        notifyBusy('正在调用宿主当前模型翻译下一节…')
         runPanelTask(call<{ done: boolean; written: string | null }>('translateContinue', [projectDir]).then((result) => {
-          window.dispatchEvent(new CustomEvent('mathmodel:notice', { detail: result.done ? '全部章节已翻译' : `已写回 ${result.written}` }))
+          notify(result.done ? '全部章节已翻译' : `已写回 ${result.written}`)
         }))
       } catch (error) {
         notifyError(error)
@@ -2142,7 +3030,7 @@ export async function apply(ctx: PanelContext): Promise<() => Promise<void>> {
     startWorkflow: () => {
       try {
         const projectDir = requireProjectDir(ctx)
-        runPanelTask(call('workflowStart', [projectDir, '']))
+        runPanelTask(call('workflowStart', [projectDir, '']).then(() => notify('工作流已启动')))
       } catch (error) {
         notifyError(error)
       }
@@ -2150,7 +3038,7 @@ export async function apply(ctx: PanelContext): Promise<() => Promise<void>> {
     approveGate: (step: string) => {
       try {
         const projectDir = requireProjectDir(ctx)
-        runPanelTask(call('workflowApprove', [projectDir, step, 'approve', '']))
+        runPanelTask(call('workflowApprove', [projectDir, step, 'approve', '']).then(() => notify('已记录：确认继续')))
       } catch (error) {
         notifyError(error)
       }
@@ -2158,24 +3046,218 @@ export async function apply(ctx: PanelContext): Promise<() => Promise<void>> {
     reviseGate: (step: string) => {
       try {
         const projectDir = requireProjectDir(ctx)
-        const comment = window.prompt('请输入修改意见')
-        if (comment === null || comment.trim().length === 0) return
-        runPanelTask(call('workflowApprove', [projectDir, step, 'revise', comment.trim()]))
+        void (async () => {
+          const values = await askForm('提交修改意见', [{ name: 'comment', label: '要改什么', kind: 'area', required: true, hint: '会记进 .mma/workflow.json，该步骤继续停在等你拍板' }], '记录意见')
+          if (values === null) return
+          runPanelTask(call('workflowApprove', [projectDir, step, 'revise', fieldText(values, 'comment')]).then(() => notify('已记录修改意见')))
+        })()
       } catch (error) {
         notifyError(error)
       }
     },
+    /** 一键 ensemble 审稿：N 路独立评审 → Area Chair 元审 → 数值维度取均值 → 反思精炼。 */
     startReview: () => {
       try {
         const projectDir = requireProjectDir(ctx)
-        runPanelTask(call<{ rounds: Array<{ round: number }> }>('reviewStatus', [projectDir]).then(async (status) => {
+        void (async () => {
+          const status = await call<{ rounds: Array<{ round: number; executor?: string }> }>('reviewStatus', [projectDir])
           const round = status.rounds.reduce((max, item) => Math.max(max, item.round), 0) + 1
-          const executor = window.prompt('执行者模型名（写论文/跑实验的模型）', 'deepseek-chat')
-          if (executor === null || executor.trim().length === 0) return
-          window.dispatchEvent(new CustomEvent('mathmodel:notice', { detail: `正在调用宿主当前模型进行第 ${round} 轮审稿…` }))
-          const result = await call<{ passed: boolean; round: { score: number } }>('reviewRun', [projectDir, round, executor.trim()])
-          window.dispatchEvent(new CustomEvent('mathmodel:notice', { detail: `第 ${round} 轮审稿完成：${result.round.score} 分${result.passed ? '，已达标' : '，未达标'}` }))
+          const lastExecutor = [...status.rounds].reverse().find((item) => typeof item.executor === 'string' && item.executor.length > 0)?.executor ?? 'deepseek-chat'
+          const values = await askForm(`发起第 ${round} 轮审稿`, [
+            { name: 'executor', label: '执行者模型', initial: lastExecutor, required: true, hint: '写论文/跑实验的那一路；评审者用宿主当前模型，两者必须不同' },
+            {
+              name: 'ensemble',
+              label: '审稿路数',
+              kind: 'select',
+              initial: String(settings.reviewEnsemble),
+              options: [
+                { value: '1', label: '1 路（单审，省 token）' },
+                { value: '3', label: '3 路 + 元审（推荐）' },
+                { value: '5', label: '5 路 + 元审（最稳）' },
+              ],
+            },
+          ], '开始审稿')
+          if (values === null) return
+          const reviewers = Number(values.ensemble)
+          notifyBusy(`正在跑 ${values.ensemble} 路审稿（含元审与反思）…`)
+          runPanelTask(call<{ passed: boolean; round: { score: number } }>('reviewRun', [projectDir, round, values.executor.trim(), Number.isFinite(reviewers) ? reviewers : 0]).then((result) => {
+            notify(`第 ${round} 轮审稿完成：${result.round.score} 分（达标线 ${settings.passScore}）${result.passed ? '，已达标' : '，未达标'}`)
+          }))
+        })()
+      } catch (error) {
+        notifyError(error)
+      }
+    },
+    makeFixTasks: () => {
+      try {
+        const projectDir = requireProjectDir(ctx)
+        notifyBusy('正在把审稿意见转成修改清单…')
+        runPanelTask(call<{ tasks: unknown[]; file: string }>('reviewFixTasks', [projectDir, {}]).then((result) => {
+          notify(`已生成 ${result.tasks.length} 条修改任务：${result.file}`)
         }))
+      } catch (error) {
+        notifyError(error)
+      }
+    },
+    generateIdeas: () => {
+      try {
+        const projectDir = requireProjectDir(ctx)
+        void (async () => {
+          const values = await askForm('生成研究想法', [
+            { name: 'direction', label: '本轮研究方向（可留空）', kind: 'area', placeholder: '在不增加标注成本的前提下提升小样本泛化' },
+            { name: 'count', label: '生成数量', kind: 'number', initial: String(settings.ideaCount), hint: `上限 20；每个想法都会做多轮反思` },
+            { name: 'reflections', label: '每个想法的反思轮数', kind: 'number', initial: String(settings.ideaReflections) },
+          ], '开始生成')
+          if (values === null) return
+          const count = Number(values.count)
+          const reflections = Number(values.reflections)
+          notifyBusy(`正在生成 ${values.count} 个想法（逐个多轮反思，会比较慢）…`)
+          runPanelTask(
+            call<{ added: number; report: string; skipped: string[] }>('generateIdeas', [
+              projectDir,
+              { direction: fieldText(values, 'direction'), ...(Number.isFinite(count) ? { count } : {}), ...(Number.isFinite(reflections) ? { reflections } : {}) },
+            ]).then((result) => notify(`新增 ${result.added} 个想法，报告已写入 ${result.report}${result.skipped.length > 0 ? `；${result.skipped.length} 个未成功` : ''}`)),
+          )
+        })()
+      } catch (error) {
+        notifyError(error)
+      }
+    },
+    refineIdea: (name: string) => {
+      try {
+        const projectDir = requireProjectDir(ctx)
+        void (async () => {
+          const values = await askForm(`精炼想法 ${name}`, [{ name: 'instruction', label: '改进要求（可留空）', kind: 'area', placeholder: '换成不需要额外标注数据的做法，并收紧可行性评分' }], '精炼')
+          if (values === null) return
+          notifyBusy(`正在精炼 ${name}…`)
+          runPanelTask(call('refineIdea', [projectDir, { name, ...(fieldText(values, 'instruction').length > 0 ? { instruction: fieldText(values, 'instruction') } : {}) }]).then(() => notify('已精炼')))
+        })()
+      } catch (error) {
+        notifyError(error)
+      }
+    },
+    removeIdea: (name: string) => {
+      try {
+        const projectDir = requireProjectDir(ctx)
+        void (async () => {
+          const values = await askForm(`删除想法 ${name}`, [{ name: 'confirm', label: '输入想法名以确认删除', required: true, hint: '只删档案里的这一条，报告会被重渲染' }], '删除')
+          if (values === null || fieldText(values, 'confirm') !== name) return
+          runPanelTask(call('removeIdea', [projectDir, name]).then(() => notify(`已删除 ${name}`)))
+        })()
+      } catch (error) {
+        notifyError(error)
+      }
+    },
+    checkNovelty: (name: string) => {
+      try {
+        const projectDir = requireProjectDir(ctx)
+        void (async () => {
+          const values = await askForm(`新颖性验证：${name}`, [
+            {
+              name: 'engine',
+              label: '检索引擎',
+              kind: 'select',
+              initial: settings.literatureEngine,
+              options: [
+                { value: 'semanticscholar', label: 'Semantic Scholar' },
+                { value: 'openalex', label: 'OpenAlex' },
+              ],
+            },
+            { name: 'rounds', label: '最多检索几轮', kind: 'number', initial: String(settings.noveltyRounds), hint: '用尽仍未下结论时按「不新颖」处理' },
+          ], '开始验证')
+          if (values === null) return
+          const rounds = Number(values.rounds)
+          notifyBusy('正在多轮检索并判定新颖性…')
+          runPanelTask(
+            call<{ verdict: { novel: boolean; evidence: string[] }; report: string }>('checkNovelty', [
+              projectDir,
+              { name, engine: values.engine, ...(Number.isFinite(rounds) ? { rounds } : {}) },
+            ]).then((result) => notify(`判定：${result.verdict.novel ? '新颖' : '与已有工作重叠'}；命中 ${result.verdict.evidence.length} 篇，报告在 ${result.report}`)),
+          )
+        })()
+      } catch (error) {
+        notifyError(error)
+      }
+    },
+    planExperiments: () => {
+      try {
+        const projectDir = requireProjectDir(ctx)
+        void (async () => {
+          const values = await askForm('规划实验闭环', [
+            { name: 'script', label: '主实验脚本', placeholder: 'code/experiment.py', hint: '留空则按目录内容自动挑一个最像的' },
+            { name: 'idea', label: '绑定想法名（可留空）', placeholder: 'layer_wise_lr' },
+          ], '生成计划')
+          if (values === null) return
+          const input: Record<string, unknown> = {}
+          if (fieldText(values, 'script').length > 0) input.script = fieldText(values, 'script')
+          if (fieldText(values, 'idea').length > 0) input.idea = fieldText(values, 'idea')
+          notifyBusy('正在让模型规划实验清单…')
+          runPanelTask(call<{ plan: string[] }>('planExperiments', [projectDir, input]).then((result) => notify(`已规划 ${result.plan.length} 次运行`)))
+        })()
+      } catch (error) {
+        notifyError(error)
+      }
+    },
+    /** 把想法绑进实验档案，后续每轮改码都以它为靶子。 */
+    bindIdea: (name: string) => {
+      try {
+        const projectDir = requireProjectDir(ctx)
+        runPanelTask(call('bindExperiment', [projectDir, { idea: name }]).then(() => notify(`实验已绑定想法 ${name}，切到「实验」页开跑`)))
+      } catch (error) {
+        notifyError(error)
+      }
+    },
+    /** 一键推进一步：模型改脚本 → 沙箱执行 → 收结果登记 → 写报告。 */
+    stepExperiment: (input?: { note?: string; skipCodeChange?: boolean; force?: boolean }) => {
+      try {
+        const projectDir = requireProjectDir(ctx)
+        void (async () => {
+          let payload: Record<string, unknown> = { ...(input ?? {}) }
+          if (input === undefined) {
+            const values = await askForm(
+              '跑下一步实验',
+              [
+                { name: 'note', label: '本轮额外要求（可留空）', kind: 'area', placeholder: '只扫学习率，别动 batch size' },
+                {
+                  name: 'mode',
+                  label: '本轮做什么',
+                  kind: 'select',
+                  initial: 'change-and-run',
+                  options: [
+                    { value: 'change-and-run', label: '改脚本并运行（推荐）' },
+                    { value: 'run-only', label: '不改脚本，直接再跑一次' },
+                  ],
+                },
+              ],
+              '开始',
+            )
+            if (values === null) return
+            payload = { ...(fieldText(values, 'note').length > 0 ? { note: fieldText(values, 'note') } : {}), skipCodeChange: values.mode === 'run-only' }
+          }
+          notifyBusy('正在推进实验（改码 → 运行 → 收结果）…')
+          runPanelTask(
+            call<{ note: string; completed: boolean; report: string }>('stepExperiment', [projectDir, payload]).then((result) => {
+              notify(`${result.note}${result.completed ? '；闭环已结束，报告在 ' + result.report : ''}`)
+            }),
+          )
+        })()
+      } catch (error) {
+        notifyError(error)
+      }
+    },
+    experimentNotes: () => {
+      try {
+        const projectDir = requireProjectDir(ctx)
+        notifyBusy('正在把运行记录整理成论文素材…')
+        runPanelTask(call<{ report: string }>('experimentNotes', [projectDir]).then((result) => notify(`素材已写入 ${result.report}`)))
+      } catch (error) {
+        notifyError(error)
+      }
+    },
+    reopenExperiment: () => {
+      try {
+        const projectDir = requireProjectDir(ctx)
+        runPanelTask(call('reopenExperiment', [projectDir]).then(() => notify('已重新开启实验闭环')))
       } catch (error) {
         notifyError(error)
       }
@@ -2183,12 +3265,15 @@ export async function apply(ctx: PanelContext): Promise<() => Promise<void>> {
     replanFigure: (path: string) => {
       try {
         const projectDir = requireProjectDir(ctx)
-        const instruction = window.prompt('重绘要求（图表类型、配色、坐标轴、图例等）', '保留数据含义，改为更清晰的学术图表')
-        if (instruction === null || instruction.trim().length === 0) return
-        window.dispatchEvent(new CustomEvent('mathmodel:notice', { detail: '正在调用宿主当前模型重绘图表…' }))
-        runPanelTask(call('figureReplan', [projectDir, path, instruction.trim()]).then(() => {
-          window.dispatchEvent(new CustomEvent('mathmodel:notice', { detail: `图表已重绘：${path}` }))
-        }))
+        void (async () => {
+          const values = await askForm('重绘图表', [
+            { name: 'instruction', label: '重绘要求', kind: 'area', required: true, initial: '保留数据含义，改为更清晰的学术图表', hint: '图表类型、配色、坐标轴、图例等' },
+            { name: 'path', label: '目标图片', initial: path, required: true },
+          ], '开始重绘')
+          if (values === null) return
+          notifyBusy('正在调用宿主当前模型重绘图表…')
+          runPanelTask(call('figureReplan', [projectDir, fieldText(values, 'path'), fieldText(values, 'instruction')]).then(() => notify(`图表已重绘：${fieldText(values, 'path')}`)))
+        })()
       } catch (error) {
         notifyError(error)
       }

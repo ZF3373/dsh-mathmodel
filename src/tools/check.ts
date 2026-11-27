@@ -2,7 +2,7 @@ import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools'
 import { readProject } from '../project.js'
 import { inspectProject, type CheckScope } from '../inspect.js'
-import { ISSUE_SCHEMA, STAGE_PROPERTIES, requireDir, type ToolOptions } from './shared.js'
+import { ISSUE_SCHEMA, STAGE_PROPERTIES, researchOptions, requireDir, type ToolOptions } from './shared.js'
 const SCOPES: readonly CheckScope[] = ['all', 'stage', 'paper', 'library', 'translate']
 
 export function checkTool(options: ToolOptions): ToolDefinition {
@@ -73,6 +73,8 @@ export function checkTool(options: ToolOptions): ToolDefinition {
           listLimit: options.listLimit,
           maxIssues: options.maxIssues,
           untrackedMinDigits: options.untrackedMinDigits,
+          reviewPassScore: options.reviewPassScore,
+          research: researchOptions(options),
         },
         exec.signal,
       )

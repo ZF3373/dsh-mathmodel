@@ -19,6 +19,8 @@ import type { CheckOptions, PaperContext } from './checks/types.js'
 import { readWorkflow } from './workflow/state.js'
 import { evaluateSteps, stagesFromSteps } from './workflow/steps.js'
 import { readReview } from './review/state.js'
+import { runResearchChecks } from './research/checks.js'
+import { RESEARCH_DEFAULTS, type ResearchOptions } from './tools/shared.js'
 
 /**
  * all=阶段+正文+文献库；stage=只返回阶段缺项；paper=只返回正文问题；
@@ -43,6 +45,8 @@ export type InspectOptions = CheckOptions & TranslateCheckOptions & {
   maxIssues: number
   /** 科研模板 review 步骤的达标评分；缺省 80 */
   reviewPassScore?: number
+  /** 研究流程相关阈值；缺省用 RESEARCH_DEFAULTS */
+  research?: ResearchOptions
 }
 
 type LoadedPaper = {
@@ -206,7 +210,8 @@ export async function inspectProject(
   // 工作流模板决定阶段产物要求：未启动时照旧（contest 口径），科研模板按六步映射四阶段。
   const workflow = await readWorkflow(root, signal)
   const template = workflow?.template ?? 'contest'
-  const review = template === 'research' ? await readReview(root, signal) : null
+  // 审稿轮次：research 模板要拿它推 review 步骤；科研项目还要读它做伦理标记检查。
+  const review = template === 'research' || project.kind === 'paper' ? await readReview(root, signal) : null
   const steps = await evaluateSteps(root, project, inspected.facts, template, review, options.reviewPassScore ?? 80, signal)
   const stage = currentStage(stagesFromSteps(steps, template))
   const stageIssues: Issue[] =
@@ -224,14 +229,21 @@ export async function inspectProject(
       ? []
       : await libraryIssues(root, project, paper, signal)
 
+  // 想法档案、实验闭环、审稿伦理标记只适用于科研项目。按 kind 而不是工作流模板判定：
+  // 产物就在项目里，不该因为没点「启动工作流」就不被查。contest 项目没有这些环节，不受打扰。
+  const researchIssues: Issue[] =
+    project.kind !== 'paper' || options.scope === 'paper' || options.scope === 'library'
+      ? []
+      : await runResearchChecks(root, project, review, options.research ?? RESEARCH_DEFAULTS, signal)
+
   const all =
     options.scope === 'stage'
-      ? stageIssues
+      ? [...stageIssues, ...researchIssues]
       : options.scope === 'paper'
         ? paperIssues
         : options.scope === 'library'
           ? litIssues
-          : [...paperIssues, ...litIssues, ...stageIssues]
+          : [...paperIssues, ...litIssues, ...researchIssues, ...stageIssues]
   const truncated = all.length > options.maxIssues
   return {
     stage,

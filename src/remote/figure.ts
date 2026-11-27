@@ -20,7 +20,8 @@ type ShellService = {
   execute(spec: ShellSpec): Promise<{ result(): Promise<{ exitCode: number | null; stderr: { text: string } }> }>
 }
 
-function runnerSource(root: string): string {
+/** 沙箱壳：只允许在工作区内写，越界的写入与目录变更直接抛错。实验闭环共用同一份。 */
+export function runnerSource(root: string): string {
   return [
     'import os, runpy, sys',
     `ROOT = os.path.realpath(${JSON.stringify(root)})`,
@@ -36,7 +37,9 @@ function runnerSource(root: string): string {
     '        for value in args:',
     '            if isinstance(value, (str, bytes, os.PathLike)) and not inside(value): raise PermissionError("mutation outside workspace")',
     'sys.addaudithook(audit)',
-    'runpy.run_path(sys.argv[1], run_name="__main__")',
+    "# 去掉 runner.py 这一层，被跑脚本才能把 argv[0] 当成自己、argv[1:] 当成参数。",
+    'sys.argv = sys.argv[1:]',
+    'runpy.run_path(sys.argv[0], run_name="__main__")',
     '',
   ].join('\n')
 }

@@ -29,6 +29,7 @@ function endpoint(method: string, parameters: InvocationParameterDescriptor[]): 
 const projectDir = () => parameter('projectDir', z.string(), { type: 'string' })
 const input = () => parameter('input', z.record(z.string(), z.unknown()), { type: 'object' })
 const entries = () => parameter('entries', z.array(z.unknown()), { type: 'array', items: {} })
+const papers = () => parameter('papers', z.array(z.unknown()), { type: 'array', items: {} })
 const text = (name: string) => parameter(name, z.string(), { type: 'string' })
 const integer = (name: string) => parameter(name, z.number().int(), { type: 'integer' })
 
@@ -48,13 +49,34 @@ export const MATHMODEL_REMOTE: TypertRemoteContribution = {
     endpoint('reviewStatus', [projectDir()]),
     endpoint('reviewRecord', [projectDir(), input()]),
     endpoint('translateContinue', [projectDir()]),
-    endpoint('reviewRun', [projectDir(), integer('round'), text('executor')]),
+    endpoint('reviewRun', [projectDir(), integer('round'), text('executor'), integer('ensemble')]),
     endpoint('figureReplan', [projectDir(), text('path'), text('instruction')]),
     endpoint('readText', [projectDir(), text('path')]),
     endpoint('writeText', [projectDir(), text('path'), text('content')]),
     endpoint('createFile', [projectDir(), text('path'), text('content')]),
     endpoint('deleteFile', [projectDir(), text('path')]),
     endpoint('renameFile', [projectDir(), text('from'), text('to')]),
+    // 0.7.0：初始化前探测、生效配置回读
+    endpoint('probe', [projectDir()]),
+    endpoint('settings', []),
+    // 0.7.0：想法生成与精炼
+    endpoint('ideaBoard', [projectDir()]),
+    endpoint('generateIdeas', [projectDir(), input()]),
+    endpoint('refineIdea', [projectDir(), input()]),
+    endpoint('removeIdea', [projectDir(), text('name')]),
+    // 0.7.0：文献检索与新颖性判定
+    endpoint('searchLiterature', [projectDir(), input()]),
+    endpoint('registerPapers', [projectDir(), papers()]),
+    endpoint('checkNovelty', [projectDir(), input()]),
+    // 0.7.0：实验闭环
+    endpoint('experimentBoard', [projectDir()]),
+    endpoint('planExperiments', [projectDir(), input()]),
+    endpoint('bindExperiment', [projectDir(), input()]),
+    endpoint('stepExperiment', [projectDir(), input()]),
+    endpoint('experimentNotes', [projectDir()]),
+    endpoint('reopenExperiment', [projectDir()]),
+    // 0.7.0：审稿意见转修改清单
+    endpoint('reviewFixTasks', [projectDir(), input()]),
   ],
 }
 

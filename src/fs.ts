@@ -1,5 +1,6 @@
-import { resolve } from 'node:path'
-import { readFile, readdir, mkdir, writeFile, stat } from 'node:fs/promises'
+import { dirname, resolve } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { toIoError } from './errors.js'
 
 /** 读文本文件；不存在返回 null，其余失败转为本包的 IO 错误。 */
@@ -25,6 +26,20 @@ export async function writeIfAbsent(path: string, content: string): Promise<bool
 
 export async function ensureDir(path: string): Promise<void> {
   await mkdir(path, { recursive: true })
+}
+
+/** 原子写文本：先写同目录临时文件再 rename，避免半截文件。自动补父目录。 */
+export async function writeTextAtomic(path: string, content: string, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted()
+  await ensureDir(dirname(path))
+  const temp = `${path}.${process.pid}.${randomUUID()}.tmp`
+  try {
+    await writeFile(temp, content, { encoding: 'utf8', flag: 'wx', ...(signal === undefined ? {} : { signal }) })
+    await rename(temp, path)
+  } catch (error) {
+    await rm(temp, { force: true }).catch(() => undefined)
+    throw error
+  }
 }
 
 /** 文件存在且非空。 */

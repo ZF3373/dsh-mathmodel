@@ -2,11 +2,15 @@ import type { Context } from '@deepseek-ai/cordis'
 import { ToolArgsError, type ToolDefinition, type ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { principalOf, Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import { MathModelError } from '../errors.js'
-import type { ToolOptions } from '../tools/shared.js'
+import { probeWorkspace } from '../probe.js'
+import { RESEARCH_DEFAULTS, researchOptions, type ResearchOptions, type ToolOptions } from '../tools/shared.js'
 import { createWorkspaceFile, deleteWorkspaceFile, readWorkspaceText, renameWorkspaceFile, writeWorkspaceText } from './files.js'
 import { continueTranslation } from './translate.js'
-import { runReview } from './review.js'
+import { runReview, reviewFixTasks } from './review.js'
 import { replanFigure } from './figure.js'
+import { generateIdeas, readIdeaBoard, refineIdea, removeIdea } from './ideation.js'
+import { checkNovelty, registerPapers, searchLiterature } from './novelty.js'
+import { bindExperiment, experimentBoard, experimentNotes, planExperiments, reopenExperiment, stepExperiment } from './experiment.js'
 
 const NAMESPACE = 'mathmodel'
 const DEFAULT_OPTIONS: ToolOptions = {
@@ -16,6 +20,7 @@ const DEFAULT_OPTIONS: ToolOptions = {
   untrackedMinDigits: 5,
   maxReviewRounds: 4,
   reviewPassScore: 80,
+  ...RESEARCH_DEFAULTS,
 }
 
 export type RemoteTools = Readonly<Record<string, ToolDefinition>>
@@ -153,9 +158,12 @@ export class MathModelRemote extends TypertRemoteService {
     return this.fileOperation((current) => continueTranslation(this.ctx, projectDir, current), signal)
   }
 
+  /** ensemble=0 表示用 profile 配置的默认路数；面板可在发起审稿时临时改档。 */
   @Remote
-  reviewRun(projectDir: string, round: number, executor: string, signal: AbortSignal): Promise<unknown> {
-    return this.fileOperation((current) => runReview(this.ctx, projectDir, round, executor, this.config.options ?? DEFAULT_OPTIONS, this.config.guidesDir, current), signal)
+  reviewRun(projectDir: string, round: number, executor: string, ensemble: number, signal: AbortSignal): Promise<unknown> {
+    const base = this.config.options ?? DEFAULT_OPTIONS
+    const options = Number.isInteger(ensemble) && ensemble >= 1 ? { ...base, reviewEnsemble: Math.min(ensemble, 5) } : base
+    return this.fileOperation((current) => runReview(this.ctx, projectDir, round, executor, options, this.config.guidesDir, current), signal)
   }
 
   @Remote
@@ -186,5 +194,94 @@ export class MathModelRemote extends TypertRemoteService {
   @Remote
   renameFile(projectDir: string, from: string, to: string, signal: AbortSignal): Promise<unknown> {
     return this.fileOperation((current) => renameWorkspaceFile(projectDir, from, to, current), signal)
+  }
+
+  /** 初始化前就能调：探测工作区形态，面板据此把初始化变成一次确认。 */
+  @Remote
+  probe(projectDir: string, signal: AbortSignal): Promise<unknown> {
+    return this.fileOperation((current) => probeWorkspace(projectDir, current), signal)
+  }
+
+  /** 生效配置回读，面板不再硬编码达标线与各上限。 */
+  @Remote
+  settings(signal: AbortSignal): Promise<unknown> {
+    this.authorize(signal)
+    return Promise.resolve({ options: { ...DEFAULT_OPTIONS, ...(this.config.options ?? {}) }, guidesDir: this.config.guidesDir ?? '' })
+  }
+
+  @Remote
+  ideaBoard(projectDir: string, signal: AbortSignal): Promise<unknown> {
+    return this.fileOperation((current) => readIdeaBoard(projectDir, current), signal)
+  }
+
+  @Remote
+  generateIdeas(projectDir: string, input: unknown, signal: AbortSignal): Promise<unknown> {
+    return this.fileOperation((current) => generateIdeas(this.ctx, projectDir, objectInput(input), this.research(current), current), signal)
+  }
+
+  @Remote
+  refineIdea(projectDir: string, input: unknown, signal: AbortSignal): Promise<unknown> {
+    return this.fileOperation((current) => refineIdea(this.ctx, projectDir, objectInput(input) as { name: string; instruction?: string }, current), signal)
+  }
+
+  @Remote
+  removeIdea(projectDir: string, name: string, signal: AbortSignal): Promise<unknown> {
+    return this.fileOperation((current) => removeIdea(projectDir, name, current), signal)
+  }
+
+  @Remote
+  searchLiterature(projectDir: string, input: unknown, signal: AbortSignal): Promise<unknown> {
+    return this.fileOperation((current) => searchLiterature(projectDir, objectInput(input) as { query: string; engine?: string; limit?: number }, this.research(current), current), signal)
+  }
+
+  @Remote
+  registerPapers(projectDir: string, papers: unknown, signal: AbortSignal): Promise<unknown> {
+    return this.fileOperation((current) => registerPapers(projectDir, (Array.isArray(papers) ? papers : []) as never, current), signal)
+  }
+
+  @Remote
+  checkNovelty(projectDir: string, input: unknown, signal: AbortSignal): Promise<unknown> {
+    return this.fileOperation((current) => checkNovelty(this.ctx, projectDir, objectInput(input) as { name: string; rounds?: number; engine?: string }, this.research(current), current), signal)
+  }
+
+  @Remote
+  experimentBoard(projectDir: string, signal: AbortSignal): Promise<unknown> {
+    return this.fileOperation((current) => experimentBoard(projectDir, this.config.options ?? DEFAULT_OPTIONS, current), signal)
+  }
+
+  @Remote
+  planExperiments(projectDir: string, input: unknown, signal: AbortSignal): Promise<unknown> {
+    return this.fileOperation((current) => planExperiments(this.ctx, projectDir, objectInput(input) as { idea?: string; script?: string }, this.config.options ?? DEFAULT_OPTIONS, current), signal)
+  }
+
+  @Remote
+  bindExperiment(projectDir: string, input: unknown, signal: AbortSignal): Promise<unknown> {
+    return this.fileOperation((current) => bindExperiment(projectDir, objectInput(input) as { idea?: string; script?: string; plan?: string[] }, current), signal)
+  }
+
+  @Remote
+  stepExperiment(projectDir: string, input: unknown, signal: AbortSignal): Promise<unknown> {
+    return this.fileOperation((current) => stepExperiment(this.ctx, projectDir, objectInput(input) as { note?: string; skipCodeChange?: boolean; force?: boolean }, this.config.options ?? DEFAULT_OPTIONS, current), signal)
+  }
+
+  @Remote
+  experimentNotes(projectDir: string, signal: AbortSignal): Promise<unknown> {
+    return this.fileOperation((current) => experimentNotes(this.ctx, projectDir, current), signal)
+  }
+
+  @Remote
+  reopenExperiment(projectDir: string, signal: AbortSignal): Promise<unknown> {
+    return this.fileOperation((current) => reopenExperiment(projectDir, current), signal)
+  }
+
+  @Remote
+  reviewFixTasks(projectDir: string, input: unknown, signal: AbortSignal): Promise<unknown> {
+    return this.fileOperation((current) => reviewFixTasks(this.ctx, projectDir, objectInput(input) as { round?: number; maxTasks?: number }, current), signal)
+  }
+
+  /** 每次调用重新取配置，profile 里改了研究参数不用重启面板。 */
+  private research(signal: AbortSignal): ResearchOptions {
+    signal.throwIfAborted()
+    return researchOptions(this.config.options ?? DEFAULT_OPTIONS)
   }
 }

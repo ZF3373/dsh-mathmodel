@@ -145,6 +145,12 @@ export type IssueCode =
   | 'LIT_BIB_UNTRACKED'
   | 'REVIEW_SCORE_DROP'
   | 'REVIEW_STALE'
+  | 'REVIEW_ETHICS'
+  | 'IDEA_THIN'
+  | 'IDEA_NOT_NOVEL'
+  | 'NOVELTY_UNCHECKED'
+  | 'EXPERIMENT_FAILED'
+  | 'EXPERIMENT_UNRECORDED'
 
 export type Issue = {
   code: IssueCode
@@ -237,23 +243,182 @@ export type ReviewIssue = {
   message: string
 }
 
+/** NeurIPS 审稿表的数值维度；范围与 AI-Scientist 的 template_instructions 一致。 */
+export type ReviewDimensions = {
+  /** 1–4 */
+  originality: number
+  /** 1–4 */
+  quality: number
+  /** 1–4 */
+  clarity: number
+  /** 1–4 */
+  significance: number
+  /** 1–4 */
+  soundness: number
+  /** 1–4 */
+  presentation: number
+  /** 1–4 */
+  contribution: number
+  /** 1–10 */
+  overall: number
+  /** 1–5 */
+  confidence: number
+}
+
+export const REVIEW_DIMENSION_LIMITS = {
+  originality: [1, 4],
+  quality: [1, 4],
+  clarity: [1, 4],
+  significance: [1, 4],
+  soundness: [1, 4],
+  presentation: [1, 4],
+  contribution: [1, 4],
+  overall: [1, 10],
+  confidence: [1, 5],
+} as const satisfies Record<keyof ReviewDimensions, readonly [number, number]>
+
+export type ReviewDimensionId = keyof ReviewDimensions
+
+export const REVIEW_DIMENSION_LABELS: Record<ReviewDimensionId, string> = {
+  originality: '原创性',
+  quality: '质量',
+  clarity: '清晰度',
+  significance: '重要性',
+  soundness: '可靠性',
+  presentation: '呈现',
+  contribution: '贡献',
+  overall: '总评',
+  confidence: '置信度',
+}
+
+export type ReviewDecision = 'accept' | 'reject'
+
+/** 一路审稿人的完整意见（ensemble 中的单个 reviewer，或单审时的本身）。 */
+export type ReviewOpinion = {
+  /** 产生该意见的模型名 */
+  reviewer: string
+  dimensions: ReviewDimensions
+  decision: ReviewDecision
+  summary?: string
+  strengths: string[]
+  weaknesses: string[]
+  questions: string[]
+  limitations: string[]
+  ethicalConcerns: boolean
+  /** 第几轮反思后收敛 */
+  reflections?: number
+}
+
 export type ReviewRound = {
   /** 1..maxReviewRounds，按 round upsert */
   round: number
-  /** 评审者模型名，必须 ≠ executor */
+  /** 评审者模型名，必须 ≠ executor；ensemble 时为元审（Area Chair）所用模型 */
   reviewer: string
   /** 执行者模型名 */
   executor: string
-  /** 0–100 整数 */
+  /** 0–100 整数，由 Overall(1–10) 折算；单审时沿用模型直接给的分数 */
   score: number
   issues: ReviewIssue[]
   summary?: string
   /** ISO 8601 */
   reviewedAt: string
+  /** 0.7.0 起：元审后的维度分 */
+  dimensions?: ReviewDimensions
+  decision?: ReviewDecision
+  strengths?: string[]
+  weaknesses?: string[]
+  questions?: string[]
+  limitations?: string[]
+  ethicalConcerns?: boolean
+  /** ensemble 中每一路的原始意见；单审时省略 */
+  opinions?: ReviewOpinion[]
+  /** 实际执行的反思轮数 */
+  reflections?: number
 }
 
 /** `.mma/review.json`：对抗审稿轮次。 */
 export type ReviewState = {
   version: 1
   rounds: ReviewRound[]
+}
+
+// ── 想法生成与新颖性（0.7.0，参考 AI-Scientist） ─────────────────────────────
+
+/** 1–10 的自评维度；模型被要求「谨慎且现实」。 */
+export type Idea = {
+  /** 短标识：小写、无空格、可用下划线，如 layer_wise_lr */
+  name: string
+  /** 想法标题，报告与论文标题用它 */
+  title: string
+  /** 实现 outline：改哪些函数、结果怎么取 */
+  experiment: string
+  interestingness: number
+  feasibility: number
+  novelty: number
+  /** 动机与高层计划，对应 THOUGHT 段 */
+  motivation?: string
+  /** 新颖性判定结论；未判定省略 */
+  novel?: boolean
+  /** 判定依据的文献键（library/papers.json 的 key） */
+  evidence?: string[]
+  /** 专家评审分 1–10；0 表示实验、撰写或审稿失败 */
+  score?: number
+  /** 第几轮反思后收敛 */
+  reflections?: number
+  /** ISO 8601 */
+  createdAt: string
+}
+
+export type IdeaInput = Omit<Idea, 'createdAt'>
+
+/** `.mma/ideas.json`：想法档案。archive 会整体回喂给模型，防止重复出题。 */
+export type IdeaArchive = {
+  version: 1
+  /** 本轮研究方向（面板填写） */
+  direction?: string
+  ideas: Idea[]
+  updatedAt: string
+}
+
+// ── 实验闭环（0.7.0，参考 AI-Scientist 的 perform_experiments） ───────────────
+
+export type ExperimentRunStatus = 'passed' | 'failed' | 'timeout'
+
+export type ExperimentRun = {
+  /** 第几次运行，1 起 */
+  run: number
+  /** 实验脚本，相对项目根 */
+  script: string
+  /** 实际执行的命令 */
+  command: string
+  /** 输出目录，相对项目根 */
+  outDir: string
+  status: ExperimentRunStatus
+  exitCode: number | null
+  startedAt: string
+  durationMs: number
+  /** stdout 末尾片段，用于回喂模型 */
+  stdoutTail: string
+  /** stderr 末尾片段，用于回喂模型 */
+  stderrTail: string
+  /** 本次从结果文件登记进 registry 的键 */
+  recordedKeys: string[]
+  /** 本轮让模型改代码的诉求摘要 */
+  change?: string
+}
+
+/** `.mma/experiment.json`：实验闭环的运行档案。 */
+export type ExperimentState = {
+  version: 1
+  /** 绑定的想法（Idea.name）；不绑定省略 */
+  idea?: string
+  script: string
+  /** 模型规划出的实验清单，面板可编辑 */
+  plan: string[]
+  runs: ExperimentRun[]
+  /** 连续失败次数；达到 experimentMaxIters 即停止自动重试 */
+  consecutiveFailures: number
+  /** 模型答复 ALL_COMPLETED 后置 true */
+  completed: boolean
+  updatedAt: string
 }

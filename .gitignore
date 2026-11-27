@@ -1,9 +1,11 @@
 node_modules/
-dist/
 .test-build/
+.client-build/
 *.tgz
 *.log
 .DS_Store
 Thumbs.db
-.client-build/
-lib/
+
+# dist/ 与 lib/client.js 是刻意提交的构建产物：装了就要能用，
+# 安装期不再跑 tsc，也就不需要 pnpm 的 allowBuilds 构建授权。
+# 改完源码务必 pnpm build 再提交；pnpm run check:built 会挡住忘构建的发布。

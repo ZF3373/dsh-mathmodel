@@ -7,6 +7,9 @@ export const GUIDE_TOPICS = [
   'workflow',
   'problem-analysis',
   'modeling',
+  'ideation',
+  'novelty',
+  'experiment',
   'coding',
   'figure',
   'result-analysis',
@@ -16,7 +19,6 @@ export const GUIDE_TOPICS = [
   'translation',
   'literature',
   'review',
-  'experiment',
 ] as const
 
 export type GuideTopic = (typeof GUIDE_TOPICS)[number]

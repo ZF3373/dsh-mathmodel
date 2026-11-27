@@ -29,6 +29,17 @@ export function apply(ctx: Context, config: Config) {
     untrackedMinDigits: config.untrackedMinDigits,
     maxReviewRounds: config.maxReviewRounds,
     reviewPassScore: config.reviewPassScore,
+    ideaCount: config.ideaCount,
+    ideaReflections: config.ideaReflections,
+    literatureEngine: config.literatureEngine,
+    noveltyRounds: config.noveltyRounds,
+    searchLimit: config.searchLimit,
+    experimentMaxRuns: config.experimentMaxRuns,
+    experimentMaxIters: config.experimentMaxIters,
+    experimentTimeoutMs: config.experimentTimeoutMs,
+    reviewEnsemble: config.reviewEnsemble,
+    reviewReflections: config.reviewReflections,
+    s2ApiKey: config.s2ApiKey,
   }
   const tools: ToolDefinition[] = [
     initTool(options),

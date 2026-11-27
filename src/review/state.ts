@@ -62,6 +62,23 @@ export function validateRoundInput(input: unknown, maxRounds: number, where: str
   if (record.summary !== undefined && (typeof record.summary !== 'string' || record.summary.length > 2000)) {
     violations.push(`${where}.summary 必须是不超过 2000 字符的字符串`)
   }
+  // 0.7.0 的 ensemble 附加字段：只校验形状，维度取值本身由 ensemble.ts 负责夹到范围内。
+  if (record.dimensions !== undefined && (typeof record.dimensions !== 'object' || record.dimensions === null || Array.isArray(record.dimensions))) {
+    violations.push(`${where}.dimensions 必须是对象`)
+  }
+  if (record.decision !== undefined && record.decision !== 'accept' && record.decision !== 'reject') {
+    violations.push(`${where}.decision 只能是 accept 或 reject`)
+  }
+  if (record.opinions !== undefined && !Array.isArray(record.opinions)) violations.push(`${where}.opinions 必须是数组`)
+  for (const field of ['strengths', 'weaknesses', 'questions', 'limitations'] as const) {
+    if (record[field] !== undefined && (!Array.isArray(record[field]) || !record[field].every((item: unknown) => typeof item === 'string'))) {
+      violations.push(`${where}.${field} 必须是字符串数组`)
+    }
+  }
+  if (record.ethicalConcerns !== undefined && typeof record.ethicalConcerns !== 'boolean') violations.push(`${where}.ethicalConcerns 必须是布尔值`)
+  if (record.reflections !== undefined && (typeof record.reflections !== 'number' || !Number.isInteger(record.reflections) || record.reflections < 1)) {
+    violations.push(`${where}.reflections 必须是正整数`)
+  }
   return violations
 }
 

@@ -1,40 +1,82 @@
 # dsh-mathmodel
 
-面向数学建模竞赛与科研论文写作的 DeepSeek Harness（dsh）组合包：九个工具加一个桌面面板，管流程、管数值、管校验，也管翻译、文献、工作流与对抗审稿。
+面向数学建模竞赛与科研论文写作的 DeepSeek Harness（dsh）组合包：九个工具加一个桌面面板，管流程、管数值、管校验，也管选题、新颖性、实验闭环、翻译、文献与对抗审稿。
 
-> 面板是操作主体：项目初始化、文件编辑、数值/术语/文献登记、检查、工作流审批、翻译续写、审稿与图表重绘都直接在面板完成。
-> AI 只负责生成内容与解释建议，不再承载必经操作流程；生成任务由宿主当前模型独立执行，不读取或写入聊天上下文。
+> **装完即用**：`dist/` 与 `lib/client.js` 是提交进仓库的构建产物，安装期不跑任何构建脚本，不需要 pnpm 的 `allowBuilds` 授权，也不需要本机有 tsc。
+> **面板是操作主体**：初始化、生成想法、新颖性检索、实验闭环、审稿、翻译、文件编辑、数值与文献登记全部在面板点按钮完成。录入用面板内表单，不是 `window.prompt` 弹窗链，更不是把需求写给 AI 让它代做。
+> AI 只承担两件事：生成内容（想法、译稿、审稿意见、脚本改法）与解释建议。流程编排、状态记录、产物落盘都在面板与工具里。
 >
 > 本包是 dsh 组合包（bundle），被 profile 列出时才激活。GitHub 仓库话题请带 `dsh-plugin`，这是官方唯一的发现机制。
 
 ## 桌面面板
 
-本包声明了 `dsh.client`（浏览器半侧）：装进 profile 后，桌面应用的左侧栏会出现「数模论文」面板入口。面板是项目总管，也是主要操作界面——
+装进 profile 并重启 dsh 后，左侧栏出现「数模论文」面板。六个视图：
 
-- **文件**（默认视图）：分组文件树、全工作区搜索、多标签预览；文本可直接编辑，支持新建、重命名、删除。删除进入 `.mma/trash/`，写入采用原子替换
-- **总览**：项目卡、四阶段推进条、登记数值表、翻译工作区、文献库状态；初始化、登记数值、添加术语、登记文献、建立翻译工作区都有面板入口
-- **流水线**：步骤时间线（完成 / 进行中 / 等待拍板 / 未开始）；「确认继续」「提交修改意见」直接写入审批记录，科研模板可直接发起下一轮对抗审稿
-- **图表库**：`figures/` 缩略图画廊、25%–400% 缩放；「换画法」由宿主当前模型生成 Python 代码并执行，成功后才替换图片，原图与原代码保留备份
-- **翻译**：面板直接调用宿主当前模型续写下一节，保留公式、代码、数字、引用与术语；完成后直接写回译文
-- **检查**：`mma_check` 的结果在面板内展开，显示错误/警告、文件位置与修复建议
-- **AI 辅助**：仅保留「让 AI 解释」等可选建议入口，不承担初始化、登记、审批、翻译或重绘的必经步骤
+| 视图 | 干什么 | 面板内直接操作 |
+|---|---|---|
+| **文件**（默认） | 分组文件树、全工作区搜索、多标签预览 | 文本编辑、新建、重命名、删除（进 `.mma/trash/`）、原子写 |
+| **流水线** | 竞赛四步 / 科研六步的时间线与审批门 | 启动工作流、「确认继续」、「提交修改意见」、发起 ensemble 审稿、生成修改清单 |
+| **研究** | 想法清单与新颖性 | 一键生成 N 个想法（带多轮反思）、逐条精炼 / 删除、逐条新颖性判定、文献检索入库、看 IDEA_REPORT |
+| **实验** | 实验闭环档案与日志 | 规划实验、跑下一步（改码→沙箱执行→自动登记指标）、只重跑、强制续跑、生成论文素材、展开每轮 stdout/stderr |
+| **图表库** | `figures/` 缩略图画廊、25%–400% 缩放 | 「换画法」由宿主当前模型生成 Python 并执行，成功才替换，原图原代码留备份 |
+| **总览** | 项目卡、四阶段推进条、登记数值、翻译工作区、文献库 | 初始化、登记数值、添加术语、登记文献、建立并推进翻译 |
 
-面板通过 owner-only 的 `mathmodel` Remote 命名空间直连宿主；文件预览仍走宿主 `workspace-files`，文件修改走插件 Remote。浏览器半侧是预构建的 `lib/client.js`（lazy-CJS factory，React 与 zod 由页面基座提供），随包分发，安装后重启 dsh 即生效。
+### 初始化不再需要回答四个问题
+
+面板点「初始化项目」时先调 `probe`：扫一遍工作区，从已有正文推出排版引擎（`.typ`/`.tex`/`.md` 计数）、论文语言（正文是否含中日韩字符）、项目标题（第一个标题，其次目录名）、项目类型（正文里有没有「问题一 / Problem A / 赛题」这类线索）、以及 `code/ figures/ results/ library/` 的实际目录名。推出来的值**预填在表单里**，通常直接点「创建骨架」就行；要改就在同一个表单里改，不再有连环弹窗。
+
+`mma_init` 的 `kind`/`title`/`language`/`engine` 也全部改成可选，缺省走同一套推导——模型侧同样可以只给 `projectDir`。
+
+### 直连与权限
+
+面板通过 owner-only 的 `mathmodel` Remote 命名空间直连宿主，共 36 个端点：
+
+- 项目与登记：`probe`、`settings`、`init`、`guide`、`record`、`check`、`translateWorkspace`、`glossary`、`library`
+- 工作流与审稿：`workflowStart`、`workflowStatus`、`workflowApprove`、`reviewStatus`、`reviewRecord`、`reviewRun`、`reviewFixTasks`
+- 研究与实验：`ideaBoard`、`generateIdeas`、`refineIdea`、`removeIdea`、`searchLiterature`、`registerPapers`、`checkNovelty`、`experimentBoard`、`planExperiments`、`bindExperiment`、`stepExperiment`、`experimentNotes`、`reopenExperiment`
+- 文件直改与生成：`readText`、`writeText`、`createFile`、`deleteFile`、`renameFile`、`translateContinue`、`figureReplan`
+
+所有端点只允许 owner 页面调用；项目路径限制在当前工作区内，文本写入原子化，删除进入 `.mma/trash/`。生成任务用 `agentDefaultModel.currentSelection()` 选中的宿主当前模型，**不读取也不写入聊天上下文，不创建会话**。浏览器半侧是预构建的 `lib/client.js`（lazy-CJS factory，React 与 zod 由页面基座提供），随包分发。
+
+
+## 科研流水线：参考 AI-Scientist 的四段闭环
+
+0.7.0 把 [SakanaAI/AI-Scientist](https://github.com/SakanaAI/AI-Scientist) 的四段自动驾驶科研流程搬进面板，做成**可单步触发、随时可停**的形态——不是让你挂机跑一整晚，而是每一步一个按钮，产物看得见。
+
+| 段 | AI-Scientist 的做法 | 本包的面板动作 | 落盘产物 |
+|---|---|---|---|
+| 想法生成 | `idea_first_prompt` 出题 → `idea_reflection_prompt` 多轮反思，`I am done` 收敛；档案回喂防重复 | 「研究」页 → 生成想法（可给方向、数量、反思轮数） | `.mma/ideas.json`、`reports/IDEA_REPORT.md` |
+| 新颖性验证 | `check_idea_novelty` 多轮：模型给 Query → Semantic Scholar/OpenAlex 检索 → 判 `Decision made: novel.` | 「研究」页每条想法的「新颖性验证」 | `.mma/ideas.json` 的 `novel`/`evidence`、`reports/NOVELTY_REPORT.md`、自动入库的文献 |
+| 实验闭环 | `perform_experiments`：改 `experiment.py` → `python experiment.py --out_dir=run_i` → 失败回喂 stderr → 重试，`ALL_COMPLETED` 结束 | 「实验」页 → 跑下一步 / 只重跑 / 强制续跑 / 生成论文素材 | `.mma/experiment.json`、`results/run_i/final_info.json`、`results/registry.json`、`reports/EXPERIMENT_REPORT.md` |
+| 审稿评估 | NeurIPS 审稿表 16 字段 + N 路 ensemble + Area Chair 元审 + 数值取均值 + 多轮反思 | 「流水线」页 → 发起下一轮审稿（可选 1/3/5 路）、生成修改清单 | `.mma/review.json`、`.mma/review-tasks-*.md` |
+
+**没照搬的部分**，以及为什么：
+
+- AI-Scientist 用 `aider` 的 SEARCH/REPLACE 编辑块改代码；本包宿主只暴露单次流式生成，所以要求模型返回**完整替换脚本**，并在校验通过（含 `out_dir` 处理）后才原子覆写，覆写前备份到 `.mma/backups/experiment-*`。
+- 它靠 `temperature=0.75` 制造 ensemble 多样性；宿主 `llm.stream` 没有温度参数，改用**严/宽两种评审人设**交替，分歧照样出得来。
+- 它跑真 GPU 训练、`timeout=7200`；本包默认 `experimentTimeoutMs=600000` 且脚本在**审计钩子沙箱**内执行——只允许写工作区，越界写入与目录变更直接抛 `PermissionError`（复用图表重绘那套 `runner.py`）。
+- 它 `num_fs_examples` 喂真会议论文原文做 few-shot；本包不内置他人论文正文，改为把 `guides/review.md` 的评审规范塞进提示词。
+- **逐节撰写 + 两轮精炼（`perform_writeup`）没有实现**：面板能生成想法、判新颖性、跑实验、出审稿意见，但论文正文仍由你或 AI 写。这是有意留下的缺口，不是遗漏。
+
+`mma_check` 会顺带盯住这条流水线：科研项目下新增 `IDEA_THIN`、`NOVELTY_UNCHECKED`、`IDEA_NOT_NOVEL`、`EXPERIMENT_FAILED`、`EXPERIMENT_UNRECORDED`、`REVIEW_ETHICS` 六条判定（见下表）。
 
 ## 验证过的内容
 
-在 dsh `0.2.2-rc.5` 上实测：从 GitHub 按 commit 冷装，经 `allowBuilds` 授权后构建成功；工具在宿主工具表中注册并可调用；参数错误与未初始化错误在工具结果里保留了 `name` 与 `code`。0.1.x 的三轮实测记录见 [design.md](design.md) 第 11 节。
+在 dsh `0.2.2-rc.5` 上实测过 0.1.x–0.6.x 的安装与工具注册（0.1.x 三轮实测记录见 [design.md](design.md) 第 11 节）。
 
-0.2.0 新增翻译与文献；0.3.0 新增桌面面板；0.4.0 扩成文件总管；0.5.0 参考 Modex 增加工作流流水线、审批门与对抗审稿循环。0.6.0 把面板改造成操作主体：新增 owner-only Remote 端点、文件直改与安全备份、宿主当前模型独立生成，翻译/审稿/重绘不再打开会话；0.6.1 修 0.6.0 打包脚本少写一个 `}` 导致 `lib/client.js` 语法不合法、面板入口不出现的问题。91 个用例覆盖 Remote 端点、descriptor 一致性、路径安全、原子写、删除备份、重命名、模型流式调用、翻译写回、审稿登记、图表执行回滚、既有九工具与客户端 bundle 契约（含产物语法自检），`pnpm test` 全绿。
+版本脉络：0.2.0 翻译与文献；0.3.0 桌面面板；0.4.0 文件总管；0.5.0 参考 Modex 加工作流流水线、审批门与对抗审稿循环；0.6.0 面板改成操作主体（owner-only Remote、文件直改、宿主模型独立生成）；0.6.1 修打包脚本少写 `}` 导致面板入口静默消失；**0.7.0 参考 AI-Scientist 加想法生成 / 新颖性检索 / 实验闭环 / ensemble 审稿，面板录入换成表单，并把构建产物入库做到装完即用。**
 
-桌面端验收项：安装 0.6.1 并重启 dsh，验证左侧栏出现「数模论文」入口、面板 Remote 挂载、文件保存、宿主模型生成不创建会话。
+`pnpm test` 133 个用例全绿，覆盖：四个新引擎（想法档案、检索解析与两个引擎、实验闭环的改码/执行/回喂/重试/备份、ensemble 的均值与元审）、工作区探测与 `mma_init` 零参数初始化、六条新检查项、Remote 端点与 descriptor 的 1:1 契约、路径安全、原子写、模型流式调用、以及客户端 bundle 的格式与基座模块白名单。
+
+> **未在桌面端实测**：0.7.0 的面板新视图（研究页、实验页、表单弹窗）与 ensemble 审稿只做了代码级与契约级验证，没有在真实 dsh 桌面应用里点过。装好后请重点验收这几项：左侧栏入口出现、六个视图切换、初始化表单预填是否正确、生成想法是否真的写出 `reports/IDEA_REPORT.md`、实验一步是否真的跑脚本并登记指标、审稿是否产生 `.mma/review.json` 的 `opinions` 与 `dimensions`，以及这些操作全程**没有新建聊天会话**。
+
 
 ## 九个工具
 
 | 工具 | 做什么 | 何时调用 |
 |---|---|---|
-| `mma_init` | 建项目骨架与论文章节，写 `.mma/project.json`；重复调用只合并配置 | 开始一个新题目 |
-| `mma_guide` | 按主题返回规范：流程、赛题解读、选模型、编码、图表、结果分析、章节、表达、引用、翻译、文献、审稿、实验 | 进入每个阶段之前 |
+| `mma_init` | 建项目骨架与论文章节，写 `.mma/project.json`；`kind`/`title`/`language`/`engine` 都可省略，由工作区探测推导；重复调用只合并配置 | 开始一个新题目 |
+| `mma_guide` | 按主题返回规范：流程、赛题解读、选模型、选题、新颖性、编码、图表、结果分析、章节、表达、引用、翻译、文献、审稿、实验 | 进入每个阶段之前 |
 | `mma_workflow` | 工作流流水线：start 启动（竞赛四步 / 科研六步），status 看步骤时间线，approve 记录用户拍板 | 项目初始化后启动；每完成一步、每次拍板后查 status |
 | `mma_record` | 把关键数值登记到 `results/registry.json`，按 `key` 覆盖 | 每跑出一个要写进论文的数 |
 | `mma_check` | 推导当前阶段，并逐条返回论文/翻译/文献问题（带 `code` 与修法） | 每写完一节、每译完一批、交稿前 |
@@ -43,16 +85,9 @@
 | `mma_glossary` | 登记术语表（源文术语 → 规定译法），按 `term` 覆盖 | 动笔翻译之前 |
 | `mma_library` | 登记文献元数据到 `library/papers.json`，按 `key` 覆盖 | 开始读一篇文献时 |
 
-面板直连使用同一套核心逻辑，但不经过模型工具调用。`mathmodel` Remote 命名空间提供：
+面板直连复用上面这些工具的核心逻辑，但不经过模型工具调用；端点清单见前文「直连与权限」。
 
-- 项目与登记：`init`、`guide`、`record`、`check`、`translateWorkspace`、`glossary`、`library`
-- 工作流与审稿：`workflowStart`、`workflowStatus`、`workflowApprove`、`reviewStatus`、`reviewRecord`、`reviewRun`
-- 文件直改：`readText`、`writeText`、`createFile`、`deleteFile`、`renameFile`
-- 宿主生成：`translateContinue`、`figureReplan`
-
-所有端点只允许 owner 页面调用；项目路径限制在当前工作区内，文本写入原子化，删除进入 `.mma/trash/`。生成任务使用 `agentDefaultModel.currentSelection()` 选择的当前模型，不读取会话消息。
-
-工作流模板：竞赛（kind=contest）走 建模 → 编码 → 撰写 → 校验，建模与校验是审批门；科研（kind=paper）走 文献综述 → 想法生成 → 新颖性验证 → 实验闭环 → 论文撰写 → 对抗审稿，新颖性、实验与审稿是审批门。步骤完成度由产物推导，审批决定持久化在 `.mma/workflow.json`，审稿轮次在 `.mma/review.json`；不启动工作流时 `mma_check` 行为与旧版完全一致。审批门处面板必须等待用户明确点击「确认继续」或提交修改意见，未取得明确同意不得记录 approve。
+工作流模板：竞赛（kind=contest）走 建模 → 编码 → 撰写 → 校验，建模与校验是审批门；科研（kind=paper）走 文献综述 → 想法生成 → 新颖性验证 → 实验闭环 → 论文撰写 → 对抗审稿，新颖性、实验与审稿是审批门。步骤完成度由产物推导——面板生成的 `IDEA_REPORT.md`、`NOVELTY_REPORT.md`、`EXPERIMENT_REPORT.md` 与 `.mma/ideas.json`、`.mma/experiment.json` 就是推导依据，产物齐了步骤自动翻绿，不需要手工打卡。审批决定持久化在 `.mma/workflow.json`，审稿轮次在 `.mma/review.json`。不启动工作流时，阶段推导口径与旧版一致；科研项目的流程检查项（`IDEA_*`、`EXPERIMENT_*`）按 `kind` 产出，与是否启动无关。审批门处面板必须等待用户明确点击「确认继续」或提交修改意见，未取得明确同意不得记录 approve。
 
 `mma_check` 的 scope：
 
@@ -112,6 +147,17 @@
 |---|---|---|
 | `REVIEW_SCORE_DROP` | warn | 最新一轮评分低于上一轮，修改可能改坏了 |
 | `REVIEW_STALE` | warn | 论文在最后一轮审稿后被改动，审稿结论过期 |
+| `REVIEW_ETHICS` | error | 任一路审稿人标记了伦理问题 |
+
+科研流程检查项（`project.kind="paper"` 时才产，不需要启动工作流）：
+
+| code | 级别 | 含义 |
+|---|---|---|
+| `IDEA_THIN` | warn | 想法档案是空的 |
+| `NOVELTY_UNCHECKED` | warn | 有想法但没有一条做过新颖性判定 |
+| `IDEA_NOT_NOVEL` | error | 正在实验的想法已被判与已有工作显著重叠 |
+| `EXPERIMENT_FAILED` | error / warn | 最后一次运行失败或超时（error）；中间轮失败但最后一次通过（warn） |
+| `EXPERIMENT_UNRECORDED` | warn | 运行成功却没登记任何指标；或跑满上限仍未收尾 |
 
 数值比对认负号（含排版的 `−`、全角 `－`）与全角数字标点，百分数「95%」对登记成 `95` 或 `0.95` 都算一致；翻译里的数值比对同口径，另认量级词换算。
 
@@ -120,33 +166,31 @@
 ## 安装
 
 ```sh
-dsh plugin --profile __PROFILE__ add github:__OWNER__/dsh-mathmodel#v0.6.1
+dsh plugin --profile __PROFILE__ add github:__OWNER__/dsh-mathmodel#v0.7.0
 ```
 
-从 GitHub 安装拉的是源码。首次 `add` 会因为 pnpm 不允许运行构建脚本而失败，`dsh` 会指出修法：
-把 pnpm 打印的**确切包键**原样写进该 profile 的 `pnpm-workspace.yaml`，再重新 `add`。这个键不是包名，而是"包名@下载地址"整串，地址末尾是你锁定的 commit：
+**装完即用，不需要构建授权。** `dist/`（服务端）与 `lib/client.js`（面板）都是提交进仓库的构建产物，`package.json` 里没有 `prepare` / `postinstall`，所以 pnpm 安装时不会执行本包的任何代码——不再需要往 `pnpm-workspace.yaml` 写 `allowBuilds`，也不要求本机装了 tsc。装完重启 dsh 就能用。
 
 ```yaml
-allowBuilds:
-  "dsh-mathmodel@https://codeload.github.com/__OWNER__/dsh-mathmodel/tar.gz/<sha>": true
+# 0.6.x 及更早需要的这段，现在可以删掉了：
+# allowBuilds:
+#   "dsh-mathmodel@https://codeload.github.com/...": true
 ```
 
-> 只写 `dsh-mathmodel: true` 不生效，pnpm 会提示该设置无法识别。换 commit 后键也会变，要重新复制。
->
-> 这个授权等于允许本包的代码在安装时于你的机器上执行，且不在 agent 的沙箱内。
-> 只对源码可信的包授权，并锁 commit（`github:__OWNER__/dsh-mathmodel#<sha>`）。
+> 产物入库换掉了一道安全边界：以前安装期会重新编译源码，现在你信任的是**仓库里提交的 JS**。它们由 `pnpm build` 从 `src/` 与 `client/` 生成，`pnpm run check:built` 会重新构建并对比 git，挡住「改了源码忘了重建就发布」。发布前请跑它。
 
-本地安装有三种方式，行为不同：
+本地开发用链接方式装，改一处就要重新生成产物：
 
 | 方式 | 命令 | 说明 |
 |---|---|---|
-| tarball | `pnpm pack`，再 `dsh plugin --profile __PROFILE__ add ./dsh-mathmodel-0.6.1.tgz` | 不需要授权构建，与 GitHub 安装的形态一致 |
-| 本地目录 | `dsh plugin --profile __PROFILE__ add ./dsh-mathmodel` | 链接方式，本包会从自己目录解析依赖而不是宿主的，只适合开发调试 |
-| GitHub | 见上 | 需要授权构建，发布后的正式安装方式 |
+| 开发链接 | `dsh plugin --profile __PROFILE__ add ./dsh-mathmodel` | 依赖从本包目录解析，只适合本机调试；改完记得 `pnpm build` |
+| tarball | `pnpm pack`，再 `dsh plugin --profile __PROFILE__ add ./dsh-mathmodel-0.7.0.tgz` | 与正式安装同形态，验证产物是否自足 |
+| GitHub | 见上 | 拉 tag 里已含的产物，无需授权 |
+
 
 ## 配置
 
-在 profile 的 patch 里按 `id` 覆盖本层的行即可：
+**默认零配置即可用**：17 个字段都在 schema 里带默认值，面板通过 `settings` 端点回读生效值显示，不会再硬编码达标线。要调才写 patch：
 
 ```yaml
 - insert:
@@ -159,6 +203,17 @@ allowBuilds:
         untrackedMinDigits: 5
         maxReviewRounds: 4
         reviewPassScore: 80
+        ideaCount: 6
+        ideaReflections: 3
+        literatureEngine: semanticscholar
+        noveltyRounds: 6
+        searchLimit: 10
+        experimentMaxRuns: 5
+        experimentMaxIters: 4
+        experimentTimeoutMs: 600000
+        reviewEnsemble: 3
+        reviewReflections: 2
+        s2ApiKey: ""
 ```
 
 | 字段 | 类型 | 默认 | 说明 |
@@ -168,9 +223,22 @@ allowBuilds:
 | `maxIssues` | number | `200` | `mma_check` 一次最多返回的问题数 |
 | `untrackedMinDigits` | number | `5` | `NUMBER_UNTRACKED` 的最低有效数字位数；调大能减少年份、题号带来的噪声 |
 | `maxReviewRounds` | number | `4` | 对抗审稿的轮数上限（1–10） |
-| `reviewPassScore` | number | `80` | 审稿达标的最低评分（0–100） |
+| `reviewPassScore` | number | `80` | 审稿达标的最低评分（0–100）；ensemble 下 `Overall 8/10` 即 80 分 |
+| `ideaCount` | number | `6` | 面板「生成想法」一次出几个想法（1–20） |
+| `ideaReflections` | number | `3` | 每个想法的反思精炼轮数上限（1–6），模型可提前收敛 |
+| `literatureEngine` | string | `semanticscholar` | 新颖性检索引擎，可选 `openalex`；非法值回落默认 |
+| `noveltyRounds` | number | `6` | 单个想法最多检索几轮（1–10）；用尽仍无结论按「不新颖」处理 |
+| `searchLimit` | number | `10` | 每轮检索取回多少篇（1–50） |
+| `experimentMaxRuns` | number | `5` | 实验闭环最多跑几次（1–10） |
+| `experimentMaxIters` | number | `4` | 连续失败几次后停在人工介入点（1–10） |
+| `experimentTimeoutMs` | number | `600000` | 单次实验执行超时（5 秒 – 1 小时） |
+| `reviewEnsemble` | number | `3` | 一轮审稿跑几路 reviewer（1–5）；`1` 即退回单审的 `score`/`issues` 形状 |
+| `reviewReflections` | number | `2` | 元审之后额外反思几轮（1–5） |
+| `s2ApiKey` | string | `""` | Semantic Scholar API key；不填也能用，只是限流更严 |
 
-后层 patch 会替换目标行的整个 `config`，所以要改就六个都写。
+> 后层 patch 会替换目标行的**整个 `config`**，所以要改就得把这 17 个都写全。嫌麻烦就干脆别写 config——默认值覆盖了常见场景，面板上的表单也允许每次调用单独指定数量、轮数与引擎。
+
+审稿达标判定：ensemble 下 `Overall(1–10) × 10` 折算成 0–100，与 `reviewPassScore` 同量纲；四个定性维度、`Soundness/Presentation/Contribution` 与 `Decision(Accept/Reject)` 一并存在 `.mma/review.json` 的 `dimensions` 里，面板展示分歧幅度（多路 `Overall` 的 max−min）。
 
 ## 验证
 
@@ -179,22 +247,27 @@ dsh --profile __PROFILE__ --dump-config   # 应能看到 "# == dsh-mathmodel" �
 dsh --profile __PROFILE__
 ```
 
-启动后让模型调用一次 `mma_guide(topic="workflow")`，能看到规范正文即正常。
+启动后在面板「总览」点初始化 → 「研究」点生成想法 → 「实验」点跑下一步，全程不用跟 AI 说话。想在模型侧验一次工具链，让模型调 `mma_guide(topic="ideation")`，能看到规范正文即正常。
 
 只验代码不装 dsh：
 
 ```sh
 pnpm install
-pnpm test          # 91 个用例，不需要启动 dsh
+pnpm test          # 133 个用例，不需要启动 dsh
+pnpm run check:built   # 发布前跑：确认 dist/ 与 lib/client.js 跟源码一致
 ```
+
 
 ## 扩展
 
-- 加一条检查：在 `src/checks/`（论文）、`src/translate/checks.ts`（翻译）或 `src/library/checks.ts`（文献）写一个判定函数，登记进对应检查表，并在 `src/types.ts` 的 `IssueCode` 里登记 code。
+- 加一条检查：在 `src/checks/`（论文）、`src/translate/checks.ts`（翻译）、`src/library/checks.ts`（文献）或 `src/research/checks.ts`（科研流程）写一个判定函数，登记进对应检查表，并在 `src/types.ts` 的 `IssueCode` 里登记 code。
 - 加一个规范主题：在 `guides/` 放一个 Markdown，登记进 `src/guides.ts` 的 `GUIDE_TOPICS`。
 - 加一种排版引擎：在 `src/paper/adapters.ts` 实现适配器，回答九个问题（注释、代码块、图引用、文献引用、标签、引入、切节、公式、代码块提取）。
 - 加一种翻译源格式：同上，翻译复用同一批适配器。
-- 改面板：源码在 `client/panel.tsx`（React，外部依赖只允许页面基座模块表的键），`node scripts/build-client.mjs` 重新生成 `lib/client.js`；契约由 `test/client.test.ts` 把关。
+- 加一个文献检索引擎：在 `src/literature/search.ts` 写 `parseXxx` 与 URL 拼装，扩 `LiteratureEngine` 联合类型（`src/config.ts`）与 `resolveEngine`（`src/remote/novelty.ts`）。
+- 改面板：源码在 `client/panel.tsx`（React，外部依赖只允许页面基座模块表的键），`node scripts/build-client.mjs` 重新生成 `lib/client.js`；加视图就扩 `ViewId` / `VIEW_ORDER` / `VIEW_LABEL` 与 `MathModelPanel` 的分支，录入一律走 `askForm` 而不是 `window.prompt`。契约由 `test/client.test.ts` 把关。
+- **加一个面板直连动作要改三处**：`src/remote/index.ts` 的 `@Remote` 方法、`client/remote.ts` 的 `endpoint(...)`、以及面板里调用它的 `PanelApi` 方法。`test/remote.test.ts` 会断言前两者的端点名与参数名逐一对应，漏一处就红。
+- 发布前：`pnpm run check:built`，产物与源码不一致会挡住。
 
 ## 卸载
 
@@ -202,20 +275,25 @@ pnpm test          # 91 个用例，不需要启动 dsh
 dsh plugin --profile __PROFILE__ remove dsh-mathmodel
 ```
 
-卸载只移除本层，不动项目目录里的任何文件。
+卸载只移除本层，不动项目目录里的任何文件。`.mma/`、`results/`、`library/`、`reports/` 都留在原地。
 
 ## 兼容性
 
-| 插件版本 | dsh 版本 |
-|---|---|
-| 0.6.x、0.5.x、0.4.x、0.3.x、0.2.x、0.1.x | `>=0.2.2-rc.5 <0.3.0-0` |
+| 插件版本 | dsh 版本 | 说明 |
+|---|---|---|
+| 0.7.x | `>=0.2.2-rc.5 <0.3.0-0` | 产物入库，安装不需要构建授权；`.mma/ideas.json`、`.mma/experiment.json` 是新文件，旧版会忽略 |
+| 0.6.x、0.5.x、0.4.x、0.3.x、0.2.x、0.1.x | `>=0.2.2-rc.5 <0.3.0-0` | 安装需要 `allowBuilds` 授权构建 |
 
-运行时依赖均为 dsh 自带的包，没有第三方业务运行时依赖：`@deepseek-ai/cordis ~4.1.0`、`@deepseek-ai/dsh-tools`、`@deepseek-ai/dsh-error`、`@deepseek-ai/dsh-typert-protocol`、`@deepseek-ai/schemastery ~3.19.0`。客户端 descriptor 使用页面基座提供的 `zod`；宿主生成与脚本执行复用 `ctx.llm` 与 `ctx.shell`。
+0.7.0 向后兼容：`.mma/review.json` 的轮次新增 `dimensions`/`decision`/`opinions` 等可选字段，旧文件读得出来；`reviewEnsemble=1` 可退回 0.6 的单审行为；`mma_check` 在没启动工作流时仍按旧口径推阶段。
+
+运行时依赖均为 dsh 自带的包，没有第三方业务运行时依赖：`@deepseek-ai/cordis ~4.1.0`、`@deepseek-ai/dsh-tools`、`@deepseek-ai/dsh-error`、`@deepseek-ai/dsh-typert-protocol`、`@deepseek-ai/schemastery ~3.19.0`。客户端 descriptor 使用页面基座提供的 `zod`；宿主生成复用 `ctx.llm`，实验与图表执行复用 `ctx.shell`，文献检索用宿主的 global `fetch`（没有时给 `mathmodel/search-unavailable`，不崩）。
 
 ## 致谢
 
-翻译与文献两块能力的设计参考了同作者的开源项目 [RetainPDF](https://github.com/ZF3373/retain-pdf)（PDF 保留排版翻译）：语义单元翻译、数字保真、公式/代码保护、术语表与图书馆式文献管理的思想都来自它的实践，实现为插件形态的纯文本规则层，未复制其代码。
+- 科研流水线的四段闭环（想法生成 → 新颖性检索 → 实验迭代 → 审稿评估）、NeurIPS 审稿表维度与 ensemble + Area Chair 元审的思路，参考 [SakanaAI/AI-Scientist](https://github.com/SakanaAI/AI-Scientist)（Apache-2.0，其 `ai_scientist/generate_ideas.py`、`perform_experiments.py`、`perform_review.py`）。本包重写为 dsh 插件形态的 TypeScript 实现，提示词按中文与建模/科研语境改写，**未复制其代码**，也不含它的 `perform_writeup` 逐节撰写环节。
+- 翻译与文献两块能力的设计参考了同作者的开源项目 [RetainPDF](https://github.com/ZF3373/retain-pdf)（PDF 保留排版翻译）：语义单元翻译、数字保真、公式/代码保护、术语表与图书馆式文献管理的思想都来自它的实践，实现为插件形态的纯文本规则层，未复制其代码。
 
 ## 许可
 
-MIT。规范文本全部原创，不包含任何赛事模板。
+MIT。规范文本全部原创，不包含任何赛事模板；提示词文本为本包原创改写，不含 AI-Scientist 源码。
+
