@@ -12,7 +12,7 @@ import { emptyExperiment, experimentReportPath, experimentSummary, makeRun, read
 import { EXPERIMENT_CODER_PROMPT, EXPERIMENT_NOTES_PROMPT, EXPERIMENT_PLAN_PROMPT } from '../ideation/prompts.js';
 import { researchOptions } from '../tools/shared.js';
 import { extractJsonArray, extractJsonObject, extractThought, generateConversation, stripCodeFence } from './generation.js';
-import { runnerSource } from './figure.js';
+import { runnerSource, shellQuote } from './figure.js';
 import { writeWorkspaceText } from './files.js';
 const SCRIPT_HINTS = [/experiment/i, /main/i, /solve/i, /model/i];
 const MAX_SCRIPT_CHARS = 60_000;
@@ -240,7 +240,7 @@ async function close(state, projectDir, note, signal) {
 }
 async function executeExperiment(ctx, projectDir, scriptRel, outDirRel, research, signal) {
     const runnerRel = `.mma/tmp/experiment-${randomUUID()}-runner.py`;
-    const command = `python ${JSON.stringify(runnerRel)} ${JSON.stringify(scriptRel)} ${JSON.stringify(`--out_dir=${outDirRel}`)}`;
+    const command = `python ${shellQuote(runnerRel)} ${shellQuote(scriptRel)} ${shellQuote(`--out_dir=${outDirRel}`)}`;
     const shell = shellOf(ctx);
     try {
         await writeWorkspaceText(projectDir, runnerRel, runnerSource(projectDir), signal);

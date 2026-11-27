@@ -60,7 +60,7 @@ type WorkspacesService = {
 
 type WorkspaceEntry = { name?: string; type?: string }
 
-type WorkspaceFilesGateway = {
+export type WorkspaceFilesGateway = {
   stat: (sessionId: string, path: string, signal?: AbortSignal) => Promise<{ bytes?: number }>
   read: (
     sessionId: string,
@@ -114,7 +114,7 @@ const FOOTER_ORDER = 30
 
 // ── 项目状态（总览视图） ────────────────────────────────────────────────────
 
-type ProjectConfig = {
+export type ProjectConfig = {
   title?: string
   kind?: string
   contest?: string
@@ -272,9 +272,9 @@ function notifyBusy(detail: string): void {
 }
 
 /** Remote 把 MathModelError 统一转成 mathmodel/failed + code，未初始化要变成面板的引导态而不是报错。 */
-function isNotInitialized(error: unknown): boolean {
-  const code = (error as { code?: string } | null)?.code ?? ''
-  return code === 'mathmodel/failed' || code === 'mathmodel/unavailable'
+export function isNotInitialized(error: unknown): boolean {
+  const failure = error as { code?: string; details?: { code?: string } } | null
+  return failure?.code === 'mathmodel/failed' && failure.details?.code === 'MMA_NOT_INITIALIZED'
 }
 
 /** 标题 + 年份 + 首个实词，和服务端 literature/search.ts 同口径，保证重复入库能覆盖同一 key。 */
@@ -429,15 +429,16 @@ async function settle<T>(call: () => Promise<T>): Promise<T | null> {
 }
 
 /** 分页读完一个文本文件；上限防御性设定，超过即截断。 */
-async function readWhole(gateway: WorkspaceFilesGateway, sessionId: string, path: string, signal?: AbortSignal): Promise<{ text: string; truncated: boolean } | null> {
+export async function readWhole(gateway: WorkspaceFilesGateway, sessionId: string, path: string, signal?: AbortSignal): Promise<{ text: string; truncated: boolean } | null> {
   let text = ''
   let offset = 1
   for (let page = 0; page < 30; page += 1) {
     const result = await settle(() => gateway.read(sessionId, path, { offset }, signal))
     if (result === null) return text.length > 0 ? { text, truncated: true } : null
-    text += result.text ?? ''
+    const page = result.text ?? ''
+    text += (text.length > 0 ? '\n' : '') + page
     if (result.eof) return { text, truncated: false }
-    const lines = (result.text ?? '').split('\n').length
+    const lines = page.split('\n').length
     if (lines <= 0) return { text, truncated: true }
     offset += lines
   }
@@ -613,9 +614,10 @@ async function readJson<T>(gateway: WorkspaceFilesGateway, sessionId: string, pa
 // ── 文件总管（数据面） ──────────────────────────────────────────────────────
 
 type TreeNode = { path: string; name: string }
-type FileGroup = { key: string; label: string; files: TreeNode[] }
+export type FileGroup = { key: string; label: string; files: TreeNode[] }
 
 const GROUP_LABEL: Record<string, string> = {
+  '': '根目录',
   paper: '论文初稿',
   figures: '论文图表',
   reports: '分析与管理',
@@ -635,7 +637,7 @@ async function loadProjectForSession(gateway: WorkspaceFilesGateway, sessionId: 
 }
 
 /** 递归列出目录（有界）。返回按顶层目录分组的文件清单。 */
-async function listGroups(gateway: WorkspaceFilesGateway, sessionId: string, project: ProjectConfig, signal?: AbortSignal): Promise<FileGroup[]> {
+export async function listGroups(gateway: WorkspaceFilesGateway, sessionId: string, project: ProjectConfig, signal?: AbortSignal): Promise<FileGroup[]> {
   const byGroup = new Map<string, TreeNode[]>()
   const push = (group: string, path: string) => {
     const files = byGroup.get(group) ?? []
@@ -652,7 +654,7 @@ async function listGroups(gateway: WorkspaceFilesGateway, sessionId: string, pro
       const name = typeof entry?.name === 'string' ? entry.name : ''
       if (name.length === 0) continue
       const type = entry?.type ?? 'file'
-      const childPath = dir.length > 0 ? `${dir}/${name}` : name
+      const childPath = dir === '.' ? name : dir.length > 0 ? `${dir}/${name}` : name
       if (type === 'directory') {
         if (SKIP_DIR.test(name)) continue
         if (name.startsWith('.') && name !== '.mma') continue
@@ -670,7 +672,7 @@ async function listGroups(gateway: WorkspaceFilesGateway, sessionId: string, pro
   if (typeof project.paperMain === 'string' && project.paperMain.includes('/')) {
     roots.add(project.paperMain.slice(0, project.paperMain.lastIndexOf('/')))
   }
-  await walk('', '', 1)
+  await walk('.', '', 1)
   for (const root of [...roots].sort()) {
     const group = root.split('/')[0] ?? root
     await walk(root, group, 2)
@@ -1305,7 +1307,7 @@ function FileView({ api, path, onAskAi, onPathChanged }: { api: ExplorerApi; pat
     body = (
       <div style={{ flex: 1, overflow: 'auto', padding: 16 }}>
         <pre style={{ margin: 0, fontSize: 12, lineHeight: 1.55, whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
-          {textPages.join('')}
+          {textPages.join('\n')}
         </pre>
       </div>
     )
@@ -1392,7 +1394,18 @@ function FileExplorer({ api, projectDirs, onAskAi }: { api: ExplorerApi; project
   React.useEffect(() => {
     if (query.trim().length === 0) {
       setSearchTruncated(false)
-      return undefined
+      let alive = true
+      api
+        .loadGroups()
+        .then((result) => {
+          if (!alive) return
+          setGroups(result?.groups ?? [])
+          setSessionId(result?.sessionId ?? null)
+        })
+        .catch(() => alive && setGroups([]))
+      return () => {
+        alive = false
+      }
     }
     let alive = true
     setSearching(true)
@@ -2723,14 +2736,29 @@ export async function apply(outer: PanelContext): Promise<() => Promise<void>> {
     }
   }
 
-  const call = <T,>(method: string, args: unknown[]): Promise<T> => callRemote<T>(outer.remote, method, args)
+  // Cordis 的 ctx/remote 属性带上下文追踪；slot inject 会在之后的 React 渲染期执行，
+  // 届时再读取或展开 outer 会抛错并被 slot 错误边界变成空白。先在 apply 期捕获普通快照。
+  const services: PanelContext = {
+    slots: outer.slots,
+    sessions: outer.sessions,
+    workspaces: outer.workspaces,
+    remote: {
+      mathmodel: outer.remote.mathmodel,
+      workspaceFiles: outer.remote.workspaceFiles,
+    },
+    uiWorkspace: outer.uiWorkspace,
+    sidebarRightTabs: outer.sidebarRightTabs,
+    sidebarRight: outer.sidebarRight,
+  }
+
+  const call = <T,>(method: string, args: unknown[]): Promise<T> => callRemote<T>(services.remote, method, args)
 
   /**
    * 右栏 tab 是会话作用域的：宿主按会话派发正文，每个会话一份 api。
    * 两个会话各看各的项目，不会互相串数据。
    */
   const createApi = (boundSessionId: string | undefined): PanelApi => {
-    const ctx: PanelContext = boundSessionId === undefined ? outer : { ...outer, sessionId: boundSessionId }
+    const ctx: PanelContext = boundSessionId === undefined ? services : { ...services, sessionId: boundSessionId }
     /**
      * 生效配置：宿主把 profile 里覆盖后的值回读过来，面板不再硬编码达标线与各上限。
      * 拿不到就用与宿主默认一致的值，面板照样能显示与操作。
@@ -3409,8 +3437,8 @@ export async function apply(outer: PanelContext): Promise<() => Promise<void>> {
    * 早于本插件 apply —— 两处都用 inject 等声明，而不是裸 register（裸注册会在槽
    * 尚未声明时抛错，宿主把整个客户端插件判失败）。
    */
-  if (outer.sidebarRightTabs !== undefined) {
-    keep(outer.sidebarRightTabs.register({
+  if (services.sidebarRightTabs !== undefined) {
+    keep(services.sidebarRightTabs.register({
       id: TAB_ID,
       kind: TAB_ID,
       // 页类型：没有资源地址，按 kind 打开，所以 title 收地址但不读它。
@@ -3425,8 +3453,8 @@ export async function apply(outer: PanelContext): Promise<() => Promise<void>> {
       }],
     }))
     // 正文是会话作用域：inject 收到宿主派发的 sessionId，取该会话的 api。
-    keep(outer.slots.inject('sidebar.right.pane.tab', () =>
-      outer.slots.register({
+    keep(services.slots.inject('sidebar.right.pane.tab', () =>
+      services.slots.register({
         name: 'sidebar.right.pane.tab',
         key: TAB_ID,
         inject: (sessionId?: string) => ({ api: apiFor(sessionId) }),
@@ -3441,7 +3469,7 @@ export async function apply(outer: PanelContext): Promise<() => Promise<void>> {
    */
   const openPanel = (): void => {
     try {
-      outer.sidebarRight?.openTab(TAB_ID)
+      services.sidebarRight?.openTab(TAB_ID)
     } catch (error) {
       // 没有会话就没有右栏：这一下什么都不做，不要抛到宿主事件里。
       console.warn('mathmodel: 打开数模论文面板失败（通常是没有选中会话）', error)
@@ -3449,8 +3477,8 @@ export async function apply(outer: PanelContext): Promise<() => Promise<void>> {
   }
 
   // 侧栏底部入口：右栏收起来、引导页被替换时仍有进得去的门（与 chat-import 同款席位）。
-  keep(outer.slots.inject('sidebar.footer.action', () =>
-    outer.slots.register({ name: 'sidebar.footer.action', id: TAB_ID, order: FOOTER_ORDER, label: '数模论文' }, () => {
+  keep(services.slots.inject('sidebar.footer.action', () =>
+    services.slots.register({ name: 'sidebar.footer.action', id: TAB_ID, order: FOOTER_ORDER, label: '数模论文' }, () => {
       const footerIcon = React.createElement(PanelIcon)
       return React.createElement('button', {
         type: 'button',

@@ -107,6 +107,14 @@ async function oneIdea(ctx, firstPrompt, reflections, signal) {
     }
     return { error: lastError };
 }
+function uniqueIdeaName(base, running, start) {
+    for (let suffix = start;; suffix += 1) {
+        const tail = `-${suffix}`;
+        const candidate = `${base.slice(0, 64 - tail.length)}${tail}`;
+        if (!running.some((item) => item.name === candidate))
+            return candidate;
+    }
+}
 /**
  * 生成一批新想法，写入 .mma/ideas.json 并重渲染 reports/IDEA_REPORT.md。
  * 档案整体回喂给模型，所以重复点「再想几个」不会出重复想法。
@@ -137,9 +145,9 @@ export async function generateIdeas(ctx, projectDir, input, options, signal) {
         }
         modelUsed = outcome.model;
         let idea = outcome.idea;
-        // 同批次内也可能撞名，加序号后缀保住两条。
+        // 同批次内也可能撞名，加序号后缀保住两条；后缀不能把 64 字符上限撑爆。
         if (running.some((item) => item.name === idea.name)) {
-            idea = { ...idea, name: `${idea.name}-${generated.length + 1}` };
+            idea = { ...idea, name: uniqueIdeaName(idea.name, running, generated.length + 1) };
         }
         running.push(idea);
         generated.push(idea);

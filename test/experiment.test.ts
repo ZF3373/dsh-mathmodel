@@ -2,9 +2,12 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { MathModelRemote } from '../src/remote/index.js'
+import { MathModelError, MMA_ERROR_CODES } from '../src/errors.js'
 import { initProject, readProject } from '../src/project.js'
 import { readExperiment, experimentSummary, renderExperimentReport } from '../src/experiment/state.js'
 import { readRegistry } from '../src/registry.js'
@@ -43,7 +46,7 @@ function fakeContext(script: string, run: (index: number) => FakeRun, model = 'c
     resolve: (request: Record<string, unknown>) => request,
     execute: async (spec: { command: string; workdir: string }) => {
       calls.push(calls.length + 1)
-      const args = [...spec.command.matchAll(/"([^"]*)"/g)].map((match) => match[1])
+      const args = [...spec.command.matchAll(/'([^']*)'/g)].map((match) => match[1])
       const outArg = args.find((arg) => arg.startsWith('--out_dir=')) ?? ''
       const outcome = run(calls[calls.length - 1])
       if (outArg.length > 0 && outcome.exitCode === 0 && writeResults) {
@@ -92,6 +95,61 @@ test('stepExperiment 改码后运行，把 final_info.json 自动登记进 regis
     const state = await readExperiment(dir, signal())
     assert.ok(state !== null)
     assert.equal(experimentSummary(state).recordedKeys.length, 3)
+  })
+})
+
+test('实验脚本路径中的 shell 元字符按字面传递，不执行命令替换', async () => {
+  await withTempDir(async (dir) => {
+    await scaffold(dir)
+    const scriptRel = 'code/$(touch PWNED).py'
+    await writeFile(join(dir, scriptRel), PATCHED_SCRIPT, 'utf8')
+    const ctx = new Context()
+    ctx.reflect.provide('agentDefaultModel', { currentSelection: () => ({ provider: 'p', model: 'coder-shell' }) })
+    ctx.reflect.provide('llm', { async *stream() { yield { type: 'text-delta', index: 0, text: 'unused' } } })
+    ctx.reflect.provide('shell', {
+      resolve: (request: Record<string, unknown>) => request,
+      execute: async (spec: { command: string; workdir: string }) => {
+        const child = spawnSync('bash', ['-c', spec.command], { cwd: spec.workdir, encoding: 'utf8' })
+        return { result: async () => ({ exitCode: child.status, stdout: { text: child.stdout }, stderr: { text: child.stderr } }) }
+      },
+    })
+    const service = remote(ctx)
+    await service.bindExperiment(dir, { script: scriptRel }, signal())
+    const result = await service.stepExperiment(dir, { skipCodeChange: true }, signal()) as { run: { status: string } }
+    assert.equal(result.run.status, 'passed')
+    assert.equal(existsSync(join(dir, 'PWNED')), false, '脚本路径中的 $(...) 不该被 shell 执行')
+  })
+})
+
+test('实验记录缺日志字段时读档报 INVALID_PROJECT，不让阶段检查崩溃', async () => {
+  await withTempDir(async (dir) => {
+    await scaffold(dir)
+    await writeFile(join(dir, '.mma/experiment.json'), JSON.stringify({
+      version: 1,
+      script: 'code/experiment.py',
+      plan: [],
+      runs: [{
+        run: 1,
+        script: 'code/experiment.py',
+        command: 'python code/experiment.py',
+        outDir: 'results/run_1',
+        status: 'failed',
+        exitCode: 1,
+        startedAt: new Date().toISOString(),
+        durationMs: 10,
+        stdoutTail: '',
+        recordedKeys: [],
+      }],
+      consecutiveFailures: 1,
+      completed: false,
+      updatedAt: new Date().toISOString(),
+    }), 'utf8')
+    await assert.rejects(readExperiment(dir, signal()), (error: unknown) => {
+      assert.ok(error instanceof MathModelError)
+      assert.equal(error.code, MMA_ERROR_CODES.INVALID_PROJECT)
+      assert.match(error.message, /stderrTail/)
+      return true
+    })
   })
 })
 

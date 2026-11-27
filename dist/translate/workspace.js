@@ -1,5 +1,5 @@
-import { extname } from 'node:path';
-import { stat, writeFile } from 'node:fs/promises';
+import { basename, dirname, extname, isAbsolute, join, relative, sep } from 'node:path';
+import { realpath, stat, writeFile } from 'node:fs/promises';
 import { MMA_ERROR_CODES, MathModelError, toIoError } from '../errors.js';
 import { listFiles, readTextFile } from '../fs.js';
 import { relFromRoot, resolveInside } from '../paths.js';
@@ -71,7 +71,14 @@ export async function readTranslateConfig(root, signal) {
     }
     if (raw === null)
         return null;
-    return validateConfig(JSON.parse(raw));
+    try {
+        return validateConfig(JSON.parse(raw));
+    }
+    catch (error) {
+        if (error instanceof MathModelError)
+            throw error;
+        throw new MathModelError(MMA_ERROR_CODES.INVALID_PROJECT, `${TRANSLATE_FILE} 不是合法 JSON`, { cause: error });
+    }
 }
 /** 写翻译工作区配置（覆盖）。 */
 export async function writeTranslateConfig(root, config, signal) {
@@ -142,10 +149,49 @@ async function collect(path, what, adapter, signal) {
     }
     return files;
 }
+async function canonicalPath(path) {
+    const missing = [];
+    let current = path;
+    while (true) {
+        try {
+            return join(await realpath(current), ...missing.reverse());
+        }
+        catch (error) {
+            if (error.code !== 'ENOENT')
+                throw error;
+            const parent = dirname(current);
+            if (parent === current)
+                return path;
+            missing.push(basename(current));
+            current = parent;
+        }
+    }
+}
+function containsPath(parent, child) {
+    const rel = relative(parent, child);
+    return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+}
+/** source 与 target 同路径或目录互相包含时，翻译会覆盖源文或递归配对，必须在配置期拒绝。 */
+function assertSeparatePaths(source, target, sourceRel, targetRel) {
+    if (containsPath(source, target) || containsPath(target, source)) {
+        throw new MathModelError(MMA_ERROR_CODES.INVALID_PROJECT, `source 与 target 不能相同或互相包含：${sourceRel} / ${targetRel}`);
+    }
+}
 /** 把工作区的源文/译文加载成配对。文件模式按单文件配对；目录模式按相对路径逐文件配对。 */
 export async function loadPairs(root, config, signal) {
     const adapter = adapterFor(config.engine);
     const sourcePath = await resolvePath(root, config.source, '翻译源文件');
+    const targetAbs = resolveInside(root, config.target);
+    if (targetAbs === null) {
+        throw new MathModelError(MMA_ERROR_CODES.INVALID_PROJECT, `翻译译文超出项目目录：${config.target}`);
+    }
+    const canonicalRoot = await canonicalPath(root);
+    const canonicalSource = await canonicalPath(sourcePath.abs);
+    const canonicalTarget = await canonicalPath(targetAbs);
+    if (!containsPath(canonicalRoot, canonicalSource) || !containsPath(canonicalRoot, canonicalTarget)) {
+        throw new MathModelError(MMA_ERROR_CODES.INVALID_PROJECT, `翻译源文或译文通过符号链接越出项目目录：${config.source} / ${config.target}`);
+    }
+    assertSeparatePaths(canonicalSource, canonicalTarget, config.source, config.target);
     // 译文还没有落盘是正常状态：按「与源文同形态」处理，所有配对的 target 都为 null。
     const targetPath = await statOrNull(root, config.target);
     if (targetPath !== null && targetPath.kind !== sourcePath.kind) {

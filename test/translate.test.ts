@@ -10,6 +10,7 @@ import { translateTool } from '../src/tools/translate.js'
 import { glossaryTool } from '../src/tools/glossary.js'
 import { libraryTool } from '../src/tools/library.js'
 import { chaptersOf } from '../src/translate/segments.js'
+import { readTranslateConfig } from '../src/translate/workspace.js'
 import { adapterFor } from '../src/paper/adapters.js'
 import { normalizeTitle } from '../src/library/registry.js'
 import { withTempDir } from './helpers.js'
@@ -82,6 +83,41 @@ test('mma_translate 建立工作区并返回段落级计划；不带参数时查
     assert.equal(second.configured, false)
     assert.equal(second.totalSections, 2)
     assert.equal(second.doneSections, 0)
+  })
+})
+
+test('翻译 source 与 target 同路径或目录互相包含时拒绝配置', async () => {
+  await withTempDir(async (dir) => {
+    const source = await setupProject(dir, SOURCE)
+    await assert.rejects(
+      run<Record<string, unknown>, unknown>(translateTool())(
+        { projectDir: dir, source, target: source, targetLang: 'zh' },
+        exec(),
+      ),
+      (error: unknown) => error instanceof MathModelError && error.code === MMA_ERROR_CODES.INVALID_PROJECT,
+    )
+
+    await mkdir(join(dir, 'translated/source'), { recursive: true })
+    await writeFile(join(dir, 'translated/source/a.md'), SOURCE, 'utf8')
+    await assert.rejects(
+      run<Record<string, unknown>, unknown>(translateTool())(
+        { projectDir: dir, source: 'translated/source', target: 'translated/source/out', targetLang: 'zh' },
+        exec(),
+      ),
+      (error: unknown) => error instanceof MathModelError && error.code === MMA_ERROR_CODES.INVALID_PROJECT,
+    )
+  })
+})
+
+test('损坏的 translate.json 报 INVALID_PROJECT，而不是内部错误', async () => {
+  await withTempDir(async (dir) => {
+    await setupProject(dir, SOURCE)
+    await writeFile(join(dir, '.mma/translate.json'), '{bad', 'utf8')
+    await assert.rejects(readTranslateConfig(dir), (error: unknown) => {
+      assert.ok(error instanceof MathModelError)
+      assert.equal(error.code, MMA_ERROR_CODES.INVALID_PROJECT)
+      return true
+    })
   })
 })
 

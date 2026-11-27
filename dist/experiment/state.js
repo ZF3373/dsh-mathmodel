@@ -51,6 +51,15 @@ function validateRun(run, where) {
     }
     if (record.exitCode !== null && typeof record.exitCode !== 'number')
         violations.push(`${where}.exitCode 必须是整数或 null`);
+    if (typeof record.durationMs !== 'number' || !Number.isFinite(record.durationMs) || record.durationMs < 0) {
+        violations.push(`${where}.durationMs 必须是非负有限数值`);
+    }
+    if (typeof record.stdoutTail !== 'string')
+        violations.push(`${where}.stdoutTail 必须是字符串`);
+    if (typeof record.stderrTail !== 'string')
+        violations.push(`${where}.stderrTail 必须是字符串`);
+    if (record.change !== undefined && typeof record.change !== 'string')
+        violations.push(`${where}.change 必须是字符串`);
     if (!Array.isArray(record.recordedKeys) || !record.recordedKeys.every((key) => typeof key === 'string')) {
         violations.push(`${where}.recordedKeys 必须是字符串数组`);
     }

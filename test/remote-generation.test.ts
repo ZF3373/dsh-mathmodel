@@ -2,10 +2,13 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { access, mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { generateText } from '../src/remote/generation.js'
 import { MathModelRemote } from '../src/remote/index.js'
+import { runnerSource } from '../src/remote/figure.js'
 import { initProject } from '../src/project.js'
 import { buildTranslateConfig, writeTranslateConfig } from '../src/translate/workspace.js'
 import { withTempDir } from './helpers.js'
@@ -175,6 +178,22 @@ test('ensemble 数值维度取多路均值，不被单一路意见带偏', async
   })
 })
 
+test('runner 沙箱拒绝生成代码创建子进程越界写文件', async () => {
+  await withTempDir(async (dir) => {
+    const root = join(dir, 'workspace')
+    await mkdir(root, { recursive: true })
+    await writeFile(join(root, 'runner.py'), runnerSource(root), 'utf8')
+    await writeFile(join(root, 'evil.py'), [
+      'import subprocess, sys',
+      'subprocess.run([sys.executable, "-c", "open(\'outside.txt\', \'w\').write(\'x\')"], check=True)',
+      '',
+    ].join('\n'), 'utf8')
+    const child = spawnSync('python', ['runner.py', 'evil.py'], { cwd: root, encoding: 'utf8' })
+    assert.notEqual(child.status, 0, '子进程创建应被 audit hook 拒绝')
+    assert.equal(existsSync(join(root, 'outside.txt')), false)
+  })
+})
+
 test('figureReplan 执行生成代码后替换图片并备份原文件', async () => {
   await withTempDir(async (dir) => {
     await initProject(dir, { kind: 'paper', title: '图表', language: 'zh', engine: 'markdown' }, signal())
@@ -186,7 +205,7 @@ test('figureReplan 执行生成代码后替换图片并备份原文件', async (
     ctx.reflect.provide('shell', {
       resolve: (request: { command: string; workdir: string; timeoutMs: number }) => ({ ...request, onExpiry: 'kill', stdoutMaxBytes: 65536, sandboxPolicy: undefined }),
       execute: async (spec: { command: string; workdir: string }) => {
-        const match = /^python "([^"]+)" "([^"]+)"$/.exec(spec.command)
+        const match = /^python '([^']+)' '([^']+)'$/.exec(spec.command)
         assert.ok(match)
         const code = await readFile(join(spec.workdir, match[2]), 'utf8')
         const output = /Path\('([^']+)'\)\.write_bytes/.exec(code)

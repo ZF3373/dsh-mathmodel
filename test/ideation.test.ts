@@ -136,6 +136,18 @@ test('generateIdeas 反复调用不重复出题：档案会回喂并撞名加后
   })
 })
 
+test('长想法名撞车加后缀时仍符合 64 字符上限，档案可读', async () => {
+  await withTempDir(async (dir) => {
+    await initProject(dir, { kind: 'paper', title: '长名去重', language: 'zh', engine: 'markdown' }, signal())
+    const service = remote(fakeContext(ideaJson('a'.repeat(64))))
+    const result = await service.generateIdeas(dir, { count: 2 }, signal()) as { ideas: Array<{ name: string }> }
+    const names = result.ideas.map((idea) => idea.name)
+    assert.equal(new Set(names).size, 2)
+    assert.ok(names.every((name) => name.length <= 64), names.join(','))
+    assert.equal((await readIdeas(dir, signal())).ideas.length, 2)
+  })
+})
+
 test('generateIdeas 模型输出不可解析时报 invalid-response，且不落半成品档案', async () => {
   await withTempDir(async (dir) => {
     await initProject(dir, { kind: 'paper', title: '坏输出', language: 'zh', engine: 'markdown' }, signal())

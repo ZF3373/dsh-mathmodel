@@ -19,6 +19,8 @@ export function runnerSource(root) {
         '        path, mode, flags = args[0], args[1], args[2]',
         "        write = (isinstance(mode, str) and any(ch in mode for ch in 'wax+')) or (isinstance(flags, int) and bool(flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND)))",
         '        if write and not inside(path): raise PermissionError("write outside workspace")',
+        "    elif event in {'subprocess.Popen', 'os.system', 'os.exec', 'os.posix_spawn', 'os.spawn', 'os.fork', 'os.forkpty', 'pty.spawn', 'ctypes.dlopen', 'ctypes.dlsym'}:",
+        '        raise PermissionError("process creation is not allowed")',
         "    elif event in {'os.remove', 'os.rmdir', 'os.rename', 'os.replace', 'os.mkdir', 'os.link', 'os.symlink', 'os.chmod', 'os.truncate'}:",
         '        for value in args:',
         '            if isinstance(value, (str, bytes, os.PathLike)) and not inside(value): raise PermissionError("mutation outside workspace")',
@@ -28,6 +30,9 @@ export function runnerSource(root) {
         'runpy.run_path(sys.argv[0], run_name="__main__")',
         '',
     ].join('\n');
+}
+export function shellQuote(value) {
+    return `'${value.replaceAll("'", "'\\''")}'`;
 }
 export async function replanFigure(ctx, projectDir, figurePath, instruction, signal) {
     const project = await readProject(projectDir, signal);
@@ -75,7 +80,7 @@ export async function replanFigure(ctx, projectDir, figurePath, instruction, sig
         if (shell === undefined)
             throw new RemoteError('mathmodel/shell-unavailable', '宿主 shell 服务不可用，无法执行绘图代码', {});
         const spec = shell.resolve({
-            command: `python ${JSON.stringify(runnerRel)} ${JSON.stringify(scriptRel)}`,
+            command: `python ${shellQuote(runnerRel)} ${shellQuote(scriptRel)}`,
             workdir: figure.root,
             timeoutMs: 120_000,
             ...(signal === undefined ? {} : { signal }),

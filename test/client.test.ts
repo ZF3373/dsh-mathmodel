@@ -3,6 +3,8 @@ import { existsSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { Script } from 'node:vm'
+import { callRemote, RemoteCallError } from '../client/remote.js'
+import { isNotInitialized, listGroups, readWhole, type ProjectConfig, type WorkspaceFilesGateway } from '../client/panel.js'
 
 // 编译产物在 .test-build/test/ 下，仓库根要多退一级。
 
@@ -25,6 +27,51 @@ test('client bundle 符合 lazy-CJS factory 格式，外部依赖只在基座模
   }
   assert.ok(requires.includes('react'), '面板组件需要 react')
   assert.ok(requires.includes('zod'), 'Remote descriptor 需要 zod')
+})
+
+test('分页读取在页间补换行，不会把 line2line3 粘在一起', async () => {
+  const pages = ['line1\nline2', 'line3\nline4']
+  const gateway = {
+    read: async (_sessionId: string, _path: string, range?: { offset?: number }) => {
+      const offset = range?.offset ?? 1
+      const pageIndex = Math.floor((offset - 1) / 2)
+      return { text: pages[pageIndex] ?? '', eof: pageIndex === pages.length - 1 }
+    },
+  } as unknown as WorkspaceFilesGateway
+  const result = await readWhole(gateway, 'session-a', 'notes.md')
+  assert.deepEqual(result, { text: 'line1\nline2\nline3\nline4', truncated: false })
+})
+
+test('文件树用 . 列根目录，根目录散件也能显示', async () => {
+  const calls: string[] = []
+  const gateway = {
+    list: async (_sessionId: string, path: string) => {
+      calls.push(path)
+      if (path === '.') return { entries: [{ name: 'notes.md', type: 'file' }, { name: 'code', type: 'directory' }] }
+      if (path === 'code') return { entries: [{ name: 'main.py', type: 'file' }] }
+      return { entries: [] }
+    },
+  } as unknown as WorkspaceFilesGateway
+  const project: ProjectConfig = { dirs: { code: 'code', figures: 'figures', results: 'results', reports: 'reports', paper: 'paper', library: 'library' } }
+  const groups = await listGroups(gateway, 'session-a', project)
+  assert.ok(calls.includes('.'), `根目录应使用 . 读取：${calls.join(',')}`)
+  assert.ok(groups.flatMap((group) => group.files).some((file) => file.path === 'notes.md'))
+})
+
+test('Remote 错误保留 details，面板才能区分未初始化与其它失败', async () => {
+  const gateway = {
+    mathmodel: {
+      settings: async () => ({ ok: false as const, error: { code: 'mathmodel/failed', message: '未初始化', details: { code: 'MMA_NOT_INITIALIZED' } } }),
+    },
+  }
+  await assert.rejects(callRemote(gateway, 'settings', []), (error: unknown) => {
+    assert.ok(error instanceof RemoteCallError)
+    assert.deepEqual(error.details, { code: 'MMA_NOT_INITIALIZED' })
+    assert.equal(isNotInitialized(error), true)
+    return true
+  })
+  assert.equal(isNotInitialized(new RemoteCallError('mathmodel/failed', '损坏', { code: 'MMA_INVALID_PROJECT' })), false)
+  assert.equal(isNotInitialized(new RemoteCallError('mathmodel/unavailable', '未挂载')), false)
 })
 
 test('package.json 声明 dsh.client 与 ./client 导出，files 携带预构建产物', () => {
@@ -161,7 +208,18 @@ test('客户端半侧按右栏契约注册：tab 类型、正文、侧栏入口�
     sidebarRight: { openTab: (kind: string) => { opened.push(kind) } },
   }
 
-  const dispose = await module.apply(ctx)
+  // 宿主 Cordis ctx/remote 带上下文追踪：apply 期可读，slot inject 的渲染期不可读。
+  // 这条回归测试确保面板把渲染期要用的服务提前捕获成普通快照，而不是延后读取/展开 ctx。
+  let inApply = true
+  const tracedCtx = new Proxy(ctx, {
+    get(target, property, receiver) {
+      if (!inApply) throw new Error(`traced context read after apply: ${String(property)}`)
+      return Reflect.get(target, property, receiver)
+    },
+  })
+
+  const dispose = await module.apply(tracedCtx)
+  inApply = false
   assert.ok(module.inject.includes('sidebarRightTabs'), 'inject 未声明 sidebarRightTabs')
   assert.ok(module.inject.includes('sidebarRight'), 'inject 未声明 sidebarRight')
 

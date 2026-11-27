@@ -110,6 +110,29 @@ test('登记表按 key 覆盖写入并保持有序；非法条目被拒绝', asy
   })
 })
 
+test('并发登记不会丢数据：每个路径的读改写串行化', async () => {
+  await withTempDir(async (dir) => {
+    const project = await copySample(dir)
+    const config = await readProject(project)
+    const before = (await readRegistry(project, config)).entries.length
+    await Promise.all(
+      Array.from({ length: 10 }, (_, batch) =>
+        upsertEntries(
+          project,
+          config,
+          [
+            { key: `p1.batch${batch}.a`, label: `A${batch}`, value: batch, source: 'code/main.py' },
+            { key: `p1.batch${batch}.b`, label: `B${batch}`, value: batch + 0.5, source: 'code/main.py' },
+          ],
+          () => '2026-01-01T00:00:00.000Z',
+        ),
+      ),
+    )
+    const registry = await readRegistry(project, config)
+    assert.equal(registry.entries.length, before + 20)
+  })
+})
+
 test('重复初始化保留用户改过的 paperMain，不回退成默认文件名', async () => {
   await withTempDir(async (dir) => {
     await initProject(dir, input)

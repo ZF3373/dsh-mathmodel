@@ -1,11 +1,28 @@
-import { dirname, join } from 'node:path';
-import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { MMA_ERROR_CODES, MathModelError, toIoError } from './errors.js';
-import { ensureDir, readTextFile } from './fs.js';
+import { readTextFile, writeTextAtomic } from './fs.js';
 import { resolveInside } from './paths.js';
 export const REGISTRY_FILE = 'registry.json';
 export const KEY_PATTERN = /^[a-z0-9][a-z0-9_.-]{0,63}$/;
 export const MAX_ENTRIES_PER_CALL = 100;
+const registryQueues = new Map();
+async function withRegistryLock(path, run, signal) {
+    const previous = registryQueues.get(path) ?? Promise.resolve();
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const tail = previous.then(() => gate);
+    registryQueues.set(path, tail);
+    await previous;
+    signal?.throwIfAborted();
+    try {
+        return await run();
+    }
+    finally {
+        release();
+        if (registryQueues.get(path) === tail)
+            registryQueues.delete(path);
+    }
+}
 function registryPath(root, project) {
     const target = resolveInside(root, join(project.dirs.results, REGISTRY_FILE));
     if (target === null) {
@@ -90,26 +107,26 @@ export function formatValue(entry) {
 /** 按 key 覆盖写入；返回本次写入的条数、登记表总数与写入的 key。 */
 export async function upsertEntries(root, project, inputs, now, signal) {
     signal?.throwIfAborted();
-    const registry = await readRegistry(root, project, signal);
-    const byKey = new Map(registry.entries.map((entry) => [entry.key, entry]));
-    const keys = [];
-    for (const input of inputs) {
-        const entry = { ...input, recordedAt: now() };
-        byKey.set(entry.key, entry);
-        keys.push(entry.key);
-    }
-    const next = {
-        version: 1,
-        entries: [...byKey.values()].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)),
-    };
     const path = registryPath(root, project);
-    try {
-        // results/ 可能被手工删掉；缺目录时 writeFile 会以 ENOENT 失败，先补上。
-        await ensureDir(dirname(path));
-        await writeFile(path, `${JSON.stringify(next, null, 2)}\n`, { encoding: 'utf8', signal });
-    }
-    catch (error) {
-        throw toIoError(error, '写入登记表', path);
-    }
-    return { stored: inputs.length, total: next.entries.length, keys };
+    return withRegistryLock(path, async () => {
+        const registry = await readRegistry(root, project, signal);
+        const byKey = new Map(registry.entries.map((entry) => [entry.key, entry]));
+        const keys = [];
+        for (const input of inputs) {
+            const entry = { ...input, recordedAt: now() };
+            byKey.set(entry.key, entry);
+            keys.push(entry.key);
+        }
+        const next = {
+            version: 1,
+            entries: [...byKey.values()].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)),
+        };
+        try {
+            await writeTextAtomic(path, `${JSON.stringify(next, null, 2)}\n`, signal);
+        }
+        catch (error) {
+            throw toIoError(error, '写入登记表', path);
+        }
+        return { stored: inputs.length, total: next.entries.length, keys };
+    }, signal);
 }

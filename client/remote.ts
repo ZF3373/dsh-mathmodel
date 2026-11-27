@@ -80,10 +80,10 @@ export const MATHMODEL_REMOTE: TypertRemoteContribution = {
   ],
 }
 
-export type RemoteResult<T> = { ok: true; value: T } | { ok: false; error: { code: string; message: string } }
+export type RemoteResult<T> = { ok: true; value: T } | { ok: false; error: { code: string; message: string; details?: Record<string, unknown> } }
 
 export class RemoteCallError extends Error {
-  constructor(readonly code: string, message: string) {
+  constructor(readonly code: string, message: string, readonly details?: Record<string, unknown>) {
     super(message)
     this.name = 'RemoteCallError'
   }
@@ -100,7 +100,7 @@ export async function callRemote<T>(gateway: MathModelGateway, method: string, a
   const call = gateway.mathmodel?.[method]
   if (call === undefined) throw new RemoteCallError('mathmodel/unavailable', '面板直连不可用：请重启 dsh 后重试')
   const result = await call(...args, signal ?? new AbortController().signal)
-  if (!result.ok) throw new RemoteCallError(result.error.code, result.error.message)
+  if (!result.ok) throw new RemoteCallError(result.error.code, result.error.message, result.error.details)
   return result.value as T
 }
 

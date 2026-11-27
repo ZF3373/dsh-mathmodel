@@ -23,7 +23,7 @@ import {
 import { EXPERIMENT_CODER_PROMPT, EXPERIMENT_NOTES_PROMPT, EXPERIMENT_PLAN_PROMPT } from '../ideation/prompts.js'
 import { researchOptions, type ResearchOptions, type ToolOptions } from '../tools/shared.js'
 import { extractJsonArray, extractJsonObject, extractThought, generateConversation, saysDone, stripCodeFence } from './generation.js'
-import { runnerSource } from './figure.js'
+import { runnerSource, shellQuote } from './figure.js'
 import { writeWorkspaceText } from './files.js'
 
 type ShellService = {
@@ -314,7 +314,7 @@ async function executeExperiment(
   signal?: AbortSignal,
 ): Promise<{ status: ExperimentRun['status']; exitCode: number | null; stdout: string; stderr: string; command: string }> {
   const runnerRel = `.mma/tmp/experiment-${randomUUID()}-runner.py`
-  const command = `python ${JSON.stringify(runnerRel)} ${JSON.stringify(scriptRel)} ${JSON.stringify(`--out_dir=${outDirRel}`)}`
+  const command = `python ${shellQuote(runnerRel)} ${shellQuote(scriptRel)} ${shellQuote(`--out_dir=${outDirRel}`)}`
   const shell = shellOf(ctx)
   try {
     await writeWorkspaceText(projectDir, runnerRel, runnerSource(projectDir), signal)
