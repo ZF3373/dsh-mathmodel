@@ -2925,27 +2925,42 @@ function RetainPanel({ api }: { api: RetainApi }) {
 
   if (open !== null) {
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', minHeight: 0, flex: 1, padding: '10px 12px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8, flexWrap: 'wrap' }}>
-          <span onClick={() => setOpen(null)} style={{ cursor: 'pointer', opacity: 0.75, fontSize: 12 }}>‹ 译文库</span>
-          <span style={{ fontSize: 13, fontWeight: 600, maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={open.title}>
+      <div
+        /* 阅读态：撑满整个正文区，PDF 吃掉除工具条外的全部高度。 */
+        style={{ display: 'flex', flexDirection: 'column', minHeight: 0, flex: 1, padding: '8px 10px 10px' }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8, flexShrink: 0, minWidth: 0 }}>
+          <span onClick={() => setOpen(null)} style={{ cursor: 'pointer', opacity: 0.75, fontSize: 12, whiteSpace: 'nowrap' }}>‹ 译文库</span>
+          <span style={{ flex: 1, minWidth: 0, fontSize: 13, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={open.title}>
             {open.title}
           </span>
-          <span style={{ flex: 1 }} />
           {open.sourcePath !== null && (
             <ActionButton label={compare ? '只看译文' : '原文对照'} small onClick={() => setCompare((value) => !value)} />
           )}
           {pdf !== null && (
-            <ActionButton
-              label="下载译文"
-              small
-              onClick={() => {
-                const anchor = document.createElement('a')
-                anchor.href = pdf.url
-                anchor.download = pdf.name
-                anchor.click()
-              }}
-            />
+            <>
+              <ActionButton
+                label="新窗口"
+                small
+                onClick={() => {
+                  // 面板里是浏览器内置的 PDF 阅读器，工具栏很占地方；想整屏读就开新窗口。
+                  // blob URL 不能跨窗口复用，所以在目标窗口自己开一个空页再写进去。
+                  const opened = window.open('', '_blank')
+                  if (opened === null) return
+                  opened.location.href = pdf.url
+                }}
+              />
+              <ActionButton
+                label="下载"
+                small
+                onClick={() => {
+                  const anchor = document.createElement('a')
+                  anchor.href = pdf.url
+                  anchor.download = pdf.name
+                  anchor.click()
+                }}
+              />
+            </>
           )}
         </div>
         {failed !== null && <div style={{ ...mutedStyle, color: '#c25e5e', marginBottom: 6 }}>{failed}</div>}
@@ -2957,15 +2972,23 @@ function RetainPanel({ api }: { api: RetainApi }) {
             <embed src={pdf.url} type="application/pdf" style={{ flex: 1, minWidth: 0, borderRadius: 6 }} />
           </div>
         ) : (
-          <embed src={pdf.url} type="application/pdf" style={{ flex: 1, minHeight: 320, borderRadius: 6 }} />
+          // minHeight 必须是 0：写死 320 会让它在浮窗/矮面板里撑出容器、把页脚顶掉。
+          <embed src={pdf.url} type="application/pdf" style={{ flex: 1, minHeight: 0, borderRadius: 6 }} />
         )}
       </div>
     )
   }
 
   return (
-    <div style={{ padding: '12px 16px', fontSize: 13, maxWidth: 900 }}>
-      {head('RetainPDF 译文', library?.kind === 'ok' ? <span style={mutedStyle}>{library.pages.length} 本已翻译</span> : null)}
+    <div
+      /* 撑满父级高度：这一页在 flex 容器里（见 MathModelPanel 的 body 分派），
+         列表本身滚动，标题与搜索框固定在顶部。 */
+      style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}
+    >
+      <div style={{ flexShrink: 0, padding: '12px 16px 0' }}>
+        {head('RetainPDF 译文', library?.kind === 'ok' ? <span style={mutedStyle}>{library.pages.length} 本已翻译</span> : null)}
+      </div>
+      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '0 16px 12px' }}>
       {failed !== null && <p style={{ ...mutedStyle, color: '#c25e5e' }}>{failed}</p>}
       {library !== null && library.kind === 'not-found' && (
         <div style={cardStyle}>
@@ -3027,6 +3050,7 @@ function RetainPanel({ api }: { api: RetainApi }) {
         </>
       )}
       {loading && library === null && <p style={mutedStyle}>正在扫描 RetainPDF 数据目录…</p>}
+      </div>
     </div>
   )
 }
@@ -3345,9 +3369,11 @@ function MathModelPanel(props: PanelProps) {
           ))}
         </div>
       )}
-      {/* 文件页自带滚动容器（树与预览各自滚），其它页交给外层：右栏窄，
-          长页面必须能滚，否则内容会被 .tabBody 的 overflow:hidden 直接裁掉。 */}
-      {view === 'files'
+      {/* 文件页与译文页自带滚动容器（树与预览各自滚、PDF 要撑满），其它页交给外层：
+          右栏窄，长页面必须能滚，否则内容会被 .tabBody 的 overflow:hidden 直接裁掉。
+          译文页不能放进下面那个 overflow:auto 的块里：那不是 flex 父级，
+          内层的 flex:1 不生效，PDF 只会撑到 minHeight 高度、下面留一片空白。 */}
+      {view === 'files' || view === 'retain'
         ? <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>{body}</div>
         : <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden' }}>{body}</div>}
       {view === 'files' && sessionId === null && (
