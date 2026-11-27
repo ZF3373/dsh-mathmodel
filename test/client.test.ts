@@ -34,9 +34,17 @@ test('package.json 声明 dsh.client 与 ./client 导出，files 携带预构建
   assert.ok(manifest.files?.includes('lib/client.js'), 'lib/client.js 必须随包分发（安装期不跑构建）')
   assert.ok(manifest.files?.includes('dist'), 'dist/ 必须随包分发')
   assert.equal(manifest.dsh?.bundle?.patch, './cordis.patch.yml')
-  // 面板注册的 slot 契约：main keyed slot 与侧边栏 panellist 同 id。
-  assert.ok(bundleHasSlot('main', 'key'))
-  assert.ok(bundleHasSlot('sidebar.panellist', 'id'))
+  // 右栏 tab 依赖同源客户端包：模块图要保证 out 的 factory 先到。
+  assert.ok(manifest.dsh?.client?.inject?.includes('@deepseek-ai/dsh-client-ui-sidebar-right'), '缺 sidebar-right 的客户端模块边')
+  const bundle = readFileSync(new URL('../../lib/client.js', import.meta.url), 'utf8')
+  // 右栏 tab 契约（两段注册）：类型进 sidebarRightTabs，正文进 keyed 正文槽。
+  assert.ok(bundle.includes('sidebarRightTabs'), '缺右侧栏 tab 类型注册（ctx.sidebarRightTabs）')
+  assert.ok(bundle.includes(".register({"), '缺 tab 类型注册调用')
+  assert.ok(bundleHasSlot('sidebar.right.pane.tab', 'key'), '缺右栏正文槽注册')
+  assert.ok(bundle.includes('sidebar.footer.action'), '缺侧栏底部入口')
+  // 旧的左侧栏主面板入口必须消失：改成右侧栏后不该再占住主列。
+  assert.ok(!bundle.includes("name: 'main'"), '仍在注册 main 面板（应改为右侧栏 tab）')
+  assert.ok(!bundle.includes("name: 'sidebar.panellist'"), '仍在注册左侧栏 panellist 入口')
 })
 
 /**
@@ -77,5 +85,116 @@ test('client descriptor 覆盖全部面板端点', async () => {
 
 function bundleHasSlot(name: string, idField: 'key' | 'id'): boolean {
   const bundle = readFileSync(new URL('../../lib/client.js', import.meta.url), 'utf8')
-  return bundle.includes(`name: '${name}'`) && bundle.includes(`${idField}: PANEL_ID`)
+  // 文档注释里也写了槽名，所以逐个命中看上下文：注册对象可能跨行，
+  // 在命中点之后 400 字符内找绑到 TAB_ID 的 key/id。
+  const needle = `name: '${name}'`
+  for (let at = bundle.indexOf(needle); at !== -1; at = bundle.indexOf(needle, at + 1)) {
+    if (bundle.slice(at, at + 400).includes(`${idField}: TAB_ID`)) return true
+  }
+  return false
 }
+
+/**
+ * 行为级验收：用桩 ctx 物化 bundle 并跑 apply，核对右栏两段注册与侧栏入口。
+ * 只读产物、不起浏览器，用来挡住「注册写错但静态检查看不出来」的回退。
+ */
+test('客户端半侧按右栏契约注册：tab 类型、正文、侧栏入口（桩 ctx 物化 bundle）', async () => {
+  const bundle = readFileSync(new URL('../../lib/client.js', import.meta.url), 'utf8')
+  type Module = { apply: (ctx: unknown) => Promise<() => Promise<void>>; inject: string[] }
+  let factory: ((request: (id: string) => unknown) => Module) | undefined
+  const sandbox = {
+    console,
+    setTimeout,
+    clearTimeout,
+    window: {
+      dispatchEvent: () => true,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      __ModuleLoader__: { load: (row: { factory: never }) => { factory = row.factory } },
+    },
+  }
+  new Script(bundle).runInNewContext(sandbox)
+  assert.ok(factory !== undefined, 'bundle 没有登记 factory')
+
+  const element = (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => ({ type, props: props ?? {}, children })
+  const react = {
+    createElement: element,
+    Fragment: 'fragment',
+    useState: () => [undefined, () => undefined],
+    useEffect: () => undefined,
+    useMemo: (build: () => unknown) => build(),
+    useCallback: (fn: unknown) => fn,
+    useRef: () => ({ current: null }),
+  }
+  // zod 只用来拼 descriptor，桩成永远可链式调用的函数即可。
+  const zodStub: unknown = new Proxy(function () {}, { get: () => zodStub, apply: () => zodStub })
+  const module = factory((id: string) => {
+    if (id === 'react') return react
+    if (id === 'zod') return zodStub
+    throw new Error(`意外的 require：${id}`)
+  })
+
+  const registered: Array<{ name: string; options: Record<string, unknown>; component: unknown }> = []
+  const injected: Array<{ name: string; callback: () => unknown }> = []
+  const opened: string[] = []
+  let typeDefinition: Record<string, unknown> | undefined
+  const ctx = {
+    slots: {
+      inject: (name: string, callback: () => unknown) => { injected.push({ name, callback }); return () => undefined },
+      register: (options: Record<string, unknown>, component: unknown) => {
+        registered.push({ name: String(options.name), options, component })
+        return () => undefined
+      },
+    },
+    sessions: { list: { getSnapshot: () => ({ byId: {} }) } },
+    workspaces: { list: { getSnapshot: () => ({ items: [] }) } },
+    uiWorkspace: { startSession: () => undefined },
+    remote: {
+      $mount: async () => async () => undefined,
+      mathmodel: {
+        settings: async () => ({ ok: true, value: { options: {} } }),
+      },
+    },
+    sidebarRightTabs: {
+      register: (definition: Record<string, unknown>) => { typeDefinition = definition; return () => undefined },
+    },
+    sidebarRight: { openTab: (kind: string) => { opened.push(kind) } },
+  }
+
+  const dispose = await module.apply(ctx)
+  assert.ok(module.inject.includes('sidebarRightTabs'), 'inject 未声明 sidebarRightTabs')
+  assert.ok(module.inject.includes('sidebarRight'), 'inject 未声明 sidebarRight')
+
+  // 1. tab 类型：id = kind = mathmodel，带引导页胶囊。
+  assert.ok(typeDefinition !== undefined, '没有注册右侧栏 tab 类型')
+  assert.equal(typeDefinition?.id, 'mathmodel')
+  assert.equal(typeDefinition?.kind, 'mathmodel')
+  assert.equal(typeof typeDefinition?.title, 'function')
+  const guide = typeDefinition?.guide as Array<Record<string, unknown>>
+  assert.equal(guide.length, 1)
+  assert.equal(typeof guide[0]?.order, 'number')
+  assert.equal((guide[0]?.title as () => string)(), '数模论文')
+
+  // 2. 正文：keyed 槽按 tab id 派发，inject 收到宿主给的 sessionId。
+  assert.deepEqual(injected.map((item) => item.name), ['sidebar.right.pane.tab', 'sidebar.footer.action'])
+  for (const item of injected) item.callback()
+  const pane = registered.find((item) => item.name === 'sidebar.right.pane.tab')
+  assert.ok(pane !== undefined, '没有注册右栏正文槽')
+  assert.equal(pane?.options.key, 'mathmodel')
+  const injectFace = pane?.options.inject as (sessionId?: string) => { api: Record<string, unknown> }
+  const sessionApi = injectFace('session-a').api
+  assert.equal(typeof sessionApi.overview, 'function')
+  // 会话绑定：explorer.session() 返回宿主派发的会话，而不是去猜主列。
+  const explorer = sessionApi.explorer as { session: () => string | null }
+  assert.equal(explorer.session(), 'session-a')
+
+  // 3. 侧栏底部入口：点了就 openTab('mathmodel')。
+  const footer = registered.find((item) => item.name === 'sidebar.footer.action')
+  assert.ok(footer !== undefined, '没有注册侧栏底部入口')
+  assert.equal(footer?.options.id, 'mathmodel')
+  const rendered = (footer?.component as (props: Record<string, unknown>) => { props: { onClick: () => void } })({ wide: true })
+  rendered.props.onClick()
+  assert.deepEqual(opened, ['mathmodel'])
+
+  await dispose()
+})

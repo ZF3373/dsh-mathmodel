@@ -1,12 +1,17 @@
 /*
- * dsh-mathmodel 的浏览器半侧：桌面应用「数模论文」主面板。
+ * dsh-mathmodel 的浏览器半侧：「数模论文」右侧栏 tab。
  *
- * 契约（slot 系统）：main 是 root 作用域的 keyed slot，key 与 sidebar.panellist
- * 的 id 同值即成为侧边栏可选面板（官方范本：dsh-client-ui-plugin-manager）。
+ * 契约（右侧栏 tab 系统，两段注册，与官方 sidebar-browser 同一条公开路径）：
+ *   1. 类型 —— ctx.sidebarRightTabs.register({ id, kind, title, guide }) 声明
+ *      tab 类型本身、chip 标题与引导页胶囊；
+ *   2. 正文 —— ctx.slots.register({ name: 'sidebar.right.pane.tab', key: id })
+ *      在同一 id 下给出正文，会话作用域，宿主按会话派发。
+ * 打开入口不止一个：右栏引导页的胶囊、侧栏底部按钮（sidebar.footer.action），
+ * 以及任何调用 ctx.sidebarRight.openTab('mathmodel') 的地方。
  *
- * 布局（参考 agent 工作台）：左侧分组文件树 + 搜索，右侧多标签预览
- * （文本分页、图片缩放、PDF 内嵌），顶部工具条提供「编辑」「让 AI 解释」「下载」——
- * 面板通过 Remote 直连宿主执行项目操作；AI 只负责可选的解释与建议。
+ * 布局：右栏是窄列，默认按容器宽度自适应——宽时文件树与预览并排，
+ * 窄时列表与预览二选一（带返回）。面板通过 Remote 直连宿主执行项目操作；
+ * AI 只负责可选的解释与建议。
  * 编译见 tsconfig.client.json 与 scripts/build-client.mjs：产物是 lazy-CJS
  * factory，外部依赖 react 由页面基座模块表提供。
  */
@@ -17,6 +22,23 @@ import { callRemote, MATHMODEL_REMOTE, type MathModelGateway } from './remote.js
 type SlotsService = {
   inject: (name: string, factory: () => unknown) => unknown
   register: (options: Record<string, unknown>, component: React.ComponentType<unknown>) => unknown
+}
+
+/** 右栏 tab 类型注册表（ctx.sidebarRightTabs）：静态声明那一半。 */
+type SidebarRightTabsService = {
+  register: (definition: {
+    id: string
+    kind: string
+    title: (address: string) => string
+    priority?: 'extension' | 'builtin' | 'fallback'
+    guide?: Array<{ id: string; order: number; title: () => string; description?: () => string; icon?: React.ComponentType<{ size?: number }> }>
+  }) => unknown
+}
+
+/** 右栏导航控制器（ctx.sidebarRight）：本包只用 openTab 一个动作。 */
+type SidebarRightService = {
+  openTab: (kind: string, options?: Record<string, unknown>) => void
+  isExpanded?: () => boolean
 }
 
 type SessionSummary = {
@@ -70,17 +92,25 @@ type UiWorkspaceService = {
 }
 
 type PanelContext = {
+  /** 右栏 tab 正文的会话作用域：宿主派发时给，apply 期没有。 */
+  sessionId?: string
   slots: SlotsService
   sessions: SessionsService
   workspaces: WorkspacesService
   remote: RemoteService
   uiWorkspace: UiWorkspaceService
+  /** 右栏 tab 类型注册表；宿主没有右栏时缺省，本插件退化为不出现。 */
+  sidebarRightTabs?: SidebarRightTabsService
+  /** 右栏导航控制器；缺省时面板仍然注册，只是没有侧栏按钮的打开入口。 */
+  sidebarRight?: SidebarRightService
 }
 
-/** main keyed slot 与侧边栏入口共用的面板 id。 */
-const PANEL_ID = 'mathmodel'
-/** 排在插件管理（order 0）与定时任务（order 10）之后。 */
-const PANEL_ORDER = 20
+/** tab 类型 id 与 kind：同一个值，也是 sidebar.right.pane.tab 的派发 key。 */
+const TAB_ID = 'mathmodel'
+/** 引导页胶囊的排序：排在官方 Files（10）、会话导入（20）之后，与终端同一档。 */
+const GUIDE_ORDER = 30
+/** 侧栏底部按钮的排序（侧栏自身用 20–39 档给会话/数据类插件）。 */
+const FOOTER_ORDER = 30
 
 // ── 项目状态（总览视图） ────────────────────────────────────────────────────
 
@@ -135,6 +165,10 @@ type TranslateFile = { source?: unknown; target?: unknown; targetLang?: unknown;
 type LibraryRawEntry = { title?: unknown; status?: unknown }
 
 /** 当前主列承载的会话；找不到时回退到任一未归档会话，保证面板有数据源。 */
+function sessionIdOf(ctx: PanelContext): string | null {
+  return ctx.sessionId ?? currentSessionId(ctx.sessions)
+}
+
 function currentSessionId(sessions: SessionsService): string | null {
   const snapshot = sessions.list.getSnapshot()
   const byId = snapshot?.byId ?? {}
@@ -158,7 +192,7 @@ function workspaceLabelOf(workspaces: WorkspacesService, sessionId: string, sess
 }
 
 function projectDirOf(ctx: PanelContext): string | null {
-  const sessionId = currentSessionId(ctx.sessions)
+  const sessionId = sessionIdOf(ctx)
   return sessionId === null ? null : workspaceLabelOf(ctx.workspaces, sessionId, ctx.sessions)
 }
 
@@ -309,7 +343,7 @@ function FormDialog({ request, onClose }: { request: FormRequest; onClose: () =>
         request.settle(null)
         onClose()
       }}
-      style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.35)', display: 'flex', alignItems: 'flex-start', justifyContent: 'center', paddingTop: '12vh', zIndex: 2147483000 }}
+      style={{ position: 'absolute', inset: 0, background: 'rgba(0,0,0,0.35)', display: 'flex', alignItems: 'flex-start', justifyContent: 'center', paddingTop: '8vh', overflowY: 'auto', zIndex: 2147483000 }}
     >
       <div
         onClick={(event) => event.stopPropagation()}
@@ -1286,14 +1320,37 @@ function FileView({ api, path, onAskAi, onPathChanged }: { api: ExplorerApi; pat
   }
 
   return (
-    <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 12px', borderBottom: '1px solid rgba(127,127,127,0.25)', flexWrap: 'wrap' }}>{toolbar}</div>
+    <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px', borderBottom: '1px solid rgba(127,127,127,0.25)', flexWrap: 'wrap', flexShrink: 0 }}>{toolbar}</div>
       {body}
     </div>
   )
 }
 
+/** 容器宽度：右栏可宽可窄、还能拖成浮窗，布局按实测宽度分档而不是按窗口。 */
+function useWidth<T extends HTMLElement>(): [React.RefObject<T>, number] {
+  const ref = React.useRef<T>(null)
+  const [width, setWidth] = React.useState(0)
+  React.useEffect(() => {
+    const element = ref.current
+    if (element === null) return undefined
+    const update = (): void => setWidth(element.clientWidth)
+    update()
+    if (typeof ResizeObserver !== 'function') {
+      window.addEventListener('resize', update)
+      return () => window.removeEventListener('resize', update)
+    }
+    const observer = new ResizeObserver(update)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
+  return [ref, width]
+}
+
 function FileExplorer({ api, projectDirs, onAskAi }: { api: ExplorerApi; projectDirs: Record<string, string> | undefined; onAskAi: (path: string) => void }) {
+  // 右栏窄到放不下两栏时，列表与预览二选一；宽了就并排——省掉一个「文件树」开关。
+  const [boxRef, width] = useWidth<HTMLDivElement>()
+  const stacked = width > 0 && width < 520
   const [groups, setGroups] = React.useState<FileGroup[] | null>(null)
   const [query, setQuery] = React.useState('')
   const [searching, setSearching] = React.useState(false)
@@ -1360,6 +1417,9 @@ function FileExplorer({ api, projectDirs, onAskAi }: { api: ExplorerApi; project
     setActive(path)
   }, [])
 
+  /** 窄档下预览独占一屏，需要一条明确的回头路。 */
+  const backToList = React.useCallback(() => setActive(null), [])
+
   const closeTab = React.useCallback((path: string) => {
     setTabs((tabsNow) => {
       const next = tabsNow.filter((item) => item !== path)
@@ -1393,7 +1453,15 @@ function FileExplorer({ api, projectDirs, onAskAi }: { api: ExplorerApi; project
   const rootDirs = React.useMemo(() => Object.values(projectDirs ?? {}).join('、'), [projectDirs])
 
   const sidebar = (
-    <div style={{ width: EXPLORER_WIDTH, flexShrink: 0, display: 'flex', flexDirection: 'column', borderRight: '1px solid rgba(127,127,127,0.25)', minHeight: 0 }}>
+    <div style={{
+      width: stacked ? '100%' : EXPLORER_WIDTH,
+      flexShrink: 0,
+      display: stacked && active !== null ? 'none' : 'flex',
+      flexDirection: 'column',
+      borderRight: stacked ? 'none' : '1px solid rgba(127,127,127,0.25)',
+      minHeight: 0,
+      minWidth: 0,
+    }}>
       <div style={{ padding: '8px 10px' }}>
         <input
           value={query}
@@ -1450,9 +1518,18 @@ function FileExplorer({ api, projectDirs, onAskAi }: { api: ExplorerApi; project
   )
 
   return (
-    <div style={{ flex: 1, display: 'flex', minHeight: 0 }}>
+    <div ref={boxRef} style={{ flex: 1, display: 'flex', minHeight: 0, minWidth: 0 }}>
       {sidebar}
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+      <div style={{ flex: 1, minHeight: 0, display: stacked && active === null ? 'none' : 'flex', flexDirection: 'column', minWidth: 0 }}>
+        {stacked && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '5px 8px', borderBottom: '1px solid rgba(127,127,127,0.25)', fontSize: 12 }}>
+            <span onClick={backToList} style={{ cursor: 'pointer', opacity: 0.75 }}>‹ 文件列表</span>
+            <span style={{ flex: 1 }} />
+            <span style={{ ...mutedStyle, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 180 }} title={active ?? ''}>
+              {active === null ? '' : basename(active)}
+            </span>
+          </div>
+        )}
         {tabs.length > 0 && (
           <div style={{ display: 'flex', gap: 2, padding: '4px 8px 0', borderBottom: '1px solid rgba(127,127,127,0.25)', overflowX: 'auto' }}>
             {tabs.map((path) => (
@@ -1490,7 +1567,7 @@ function FileExplorer({ api, projectDirs, onAskAi }: { api: ExplorerApi; project
           <FileView key={active} api={api} path={active} onAskAi={onAskAi} onPathChanged={renamePath} />
         ) : (
           <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 13, opacity: 0.55, textAlign: 'center', padding: 20 }}>
-            在左侧选择文件预览；文本可直接编辑、新建、重命名或删除，
+            在文件列表里选一个文件预览；文本可直接编辑、新建、重命名或删除，
             <br />
             「让 AI 解释」只是可选的辅助入口。
           </div>
@@ -1992,7 +2069,7 @@ function FiguresPanel({ explorer, load, onAskAi, onReplan }: {
       {lightbox !== null && (
         <div
           onClick={() => setLightbox(null)}
-          style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: 24 }}
+          style={{ position: 'absolute', inset: 0, background: 'rgba(0,0,0,0.6)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: 16 }}
         >
           <div onClick={(event) => event.stopPropagation()} style={{ display: 'flex', flexDirection: 'column', gap: 10, maxWidth: '90%', maxHeight: '90%' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: '#fff', flexWrap: 'wrap' }}>
@@ -2404,10 +2481,11 @@ type PanelApi = {
   passScore: () => number
 }
 
-function PanelIcon() {
-  // 简单的「文档+对勾」线性图标，随主题着色。
+function PanelIcon(props: { size?: number } = {}) {
+  // 简单的「文档+对勾」线性图标，随主题着色；size 由引导页胶囊与侧栏按钮传入。
+  const edge = props.size ?? 16
   return (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
+    <svg width={edge} height={edge} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
       <path d="M3 1.5h7l3 3V14.5H3z" strokeLinejoin="round" />
       <path d="M5.5 8.5l2 2 3.5-4" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
@@ -2502,7 +2580,8 @@ function MathModelPanel(props: { api: PanelApi }) {
     if (view === 'lab') reloadLab()
   }, [reloadPipeline, reloadResearch, reloadLab, view])
 
-  // 会话切换轮询：主列换会话后 5 秒内跟随（explorer 自己监听 sessionId 变化重载树）。
+  // 5 秒兜底轮询：右栏 tab 的会话是固定的（宿主按会话派发正文），这里只负责把
+  // 外部改动（AI 写文件、别的工具登记数值）拉回来，切 tab 回来也能看到新内容。
   const [, setSessionTick] = React.useState(0)
   React.useEffect(() => {
     const timer = window.setInterval(() => {
@@ -2528,27 +2607,37 @@ function MathModelPanel(props: { api: PanelApi }) {
     ) : null
 
   const VIEW_LABEL: Record<ViewId, string> = { files: '文件', pipeline: '流水线', research: '研究', lab: '实验', figures: '图表库', overview: '总览' }
+  // 右栏是窄列：阶段条挪到可换行的第二行，六个视图做成等分切换条。
   const header = (
-    <div style={{ display: 'flex', alignItems: 'center', padding: '8px 14px', borderBottom: '1px solid rgba(127,127,127,0.25)', flexWrap: 'wrap' }}>
-      <span style={{ fontSize: 14, fontWeight: 600 }}>数模论文</span>
-      {stageStrip}
-      <span style={{ flex: 1 }} />
-      <span style={{ display: 'inline-flex', gap: 2, border: '1px solid rgba(127,127,127,0.35)', borderRadius: 8, overflow: 'hidden' }}>
+    <div style={{ flexShrink: 0, borderBottom: '1px solid rgba(127,127,127,0.25)' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '7px 10px 4px' }}>
+        <PanelIcon />
+        <span style={{ fontSize: 13, fontWeight: 600 }}>数模论文</span>
+        {stageStrip !== null && <span style={{ display: 'inline-flex', alignItems: 'center', marginLeft: 'auto', flexWrap: 'wrap' }}>{stageStrip}</span>}
+      </div>
+      <div style={{ display: 'flex', gap: 0, padding: '0 8px 6px', overflowX: 'auto' }}>
         {VIEW_ORDER.map((name) => (
           <span
             key={name}
+            role="tab"
+            aria-selected={view === name}
             onClick={() => setView(name)}
             style={{
-              padding: '3px 10px',
-              fontSize: 12,
+              flex: '1 1 0',
+              textAlign: 'center',
+              whiteSpace: 'nowrap',
+              padding: '3px 6px',
+              fontSize: 11,
               cursor: 'pointer',
+              borderRadius: 6,
+              opacity: view === name ? 1 : 0.62,
               background: view === name ? 'rgba(127,127,127,0.16)' : 'transparent',
             }}
           >
             {VIEW_LABEL[name]}
           </span>
         ))}
-      </span>
+      </div>
     </div>
   )
 
@@ -2577,12 +2666,14 @@ function MathModelPanel(props: { api: PanelApi }) {
   }
 
   return (
-    <div style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
+    // 右栏 tab 正文是 height:100% 的弹性列（SidebarRight.module.css 的 .tabBody）：
+    // 根节点必须撑满并交出滚动权，不能自带滚动容器，否则弹窗与列表会被裁。
+    <div style={{ position: 'relative', height: '100%', minHeight: 0, minWidth: 0, display: 'flex', flexDirection: 'column', fontSize: 12 }}>
       {header}
-      {error !== null && <div style={{ padding: '6px 14px', fontSize: 12, color: '#c25e5e', borderBottom: '1px solid rgba(127,127,127,0.25)' }}>{error}</div>}
-      {notice !== null && <div style={{ padding: '6px 14px', fontSize: 12, color: '#2e9e5b', borderBottom: '1px solid rgba(127,127,127,0.25)' }}>{notice}</div>}
+      {error !== null && <div style={{ flexShrink: 0, padding: '6px 10px', fontSize: 11, color: '#c25e5e', borderBottom: '1px solid rgba(127,127,127,0.25)' }}>{error}</div>}
+      {notice !== null && <div style={{ flexShrink: 0, padding: '6px 10px', fontSize: 11, color: '#2e9e5b', borderBottom: '1px solid rgba(127,127,127,0.25)' }}>{notice}</div>}
       {checkResult !== null && (
-        <div style={{ padding: '10px 14px', maxHeight: 240, overflowY: 'auto', borderBottom: '1px solid rgba(127,127,127,0.25)', fontSize: 12 }}>
+        <div style={{ flexShrink: 0, padding: '8px 10px', maxHeight: 220, overflowY: 'auto', borderBottom: '1px solid rgba(127,127,127,0.25)', fontSize: 11 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
             <strong>检查结果</strong>
             <span style={mutedStyle}>{checkResult.summary.errors} 错误 · {checkResult.summary.warnings} 警告</span>
@@ -2599,9 +2690,13 @@ function MathModelPanel(props: { api: PanelApi }) {
           ))}
         </div>
       )}
-      {body}
+      {/* 文件页自带滚动容器（树与预览各自滚），其它页交给外层：右栏窄，
+          长页面必须能滚，否则内容会被 .tabBody 的 overflow:hidden 直接裁掉。 */}
+      {view === 'files'
+        ? <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>{body}</div>
+        : <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden' }}>{body}</div>}
       {view === 'files' && sessionId === null && (
-        <div style={{ padding: '6px 14px', ...mutedStyle, borderTop: '1px solid rgba(127,127,127,0.25)' }}>
+        <div style={{ flexShrink: 0, padding: '6px 10px', ...mutedStyle, borderTop: '1px solid rgba(127,127,127,0.25)' }}>
           没有绑定会话：新建一个以项目目录为工作区的会话后，文件树会出现。
         </div>
       )}
@@ -2610,683 +2705,767 @@ function MathModelPanel(props: { api: PanelApi }) {
   )
 }
 
-/** 客户端插件入口：slot 系统按模块 inject 注入服务，与宿主半侧的 apply 同构。 */
-export const inject = ['slots', 'sessions', 'workspaces', 'remote', 'remote.workspaceFiles', 'uiWorkspace']
+/**
+ * 客户端插件入口：slot 系统按模块 inject 注入服务，与宿主半侧的 apply 同构。
+ * sidebarRightTabs / sidebarRight 是右侧栏的服务面（dsh 0.2.2 起随 web-app 恒有）：
+ * 声明进 inject，apply 期才拿得到注册表与导航控制器——本插件现在是右栏 tab，
+ * 没有右栏就无处安放，所以宁可不激活也不静默降级成左侧栏面板。
+ */
+export const inject = ['slots', 'sessions', 'workspaces', 'remote', 'remote.workspaceFiles', 'uiWorkspace', 'sidebarRightTabs', 'sidebarRight']
 
-export async function apply(ctx: PanelContext): Promise<() => Promise<void>> {
+export async function apply(outer: PanelContext): Promise<() => Promise<void>> {
   let unmountRemote: (() => Promise<void>) | undefined
-  if (typeof ctx.remote.$mount === 'function') {
+  if (typeof outer.remote.$mount === 'function') {
     try {
-      unmountRemote = await ctx.remote.$mount(MATHMODEL_REMOTE)
+      unmountRemote = await outer.remote.$mount(MATHMODEL_REMOTE)
     } catch (error) {
       console.warn('mathmodel: Remote 挂载失败，面板直连不可用', error)
     }
   }
 
-  const call = <T,>(method: string, args: unknown[]): Promise<T> => callRemote<T>(ctx.remote, method, args)
+  const call = <T,>(method: string, args: unknown[]): Promise<T> => callRemote<T>(outer.remote, method, args)
 
   /**
-   * 生效配置：宿主把 profile 里覆盖后的值回读过来，面板不再硬编码达标线与各上限。
-   * 拿不到就用与宿主默认一致的值，面板照样能显示与操作。
+   * 右栏 tab 是会话作用域的：宿主按会话派发正文，每个会话一份 api。
+   * 两个会话各看各的项目，不会互相串数据。
    */
-  const settings = {
-    passScore: 80,
-    reviewEnsemble: 3,
-    ideaCount: 6,
-    ideaReflections: 3,
-    noveltyRounds: 6,
-    searchLimit: 10,
-    literatureEngine: 'semanticscholar',
-  }
-  void call<{ options?: Record<string, unknown> }>('settings', [])
-    .then((result) => {
-      const options = result?.options ?? {}
-      const read = (key: string, fallback: number): number => (typeof options[key] === 'number' ? (options[key] as number) : fallback)
-      settings.passScore = read('reviewPassScore', settings.passScore)
-      settings.reviewEnsemble = read('reviewEnsemble', settings.reviewEnsemble)
-      settings.ideaCount = read('ideaCount', settings.ideaCount)
-      settings.ideaReflections = read('ideaReflections', settings.ideaReflections)
-      settings.noveltyRounds = read('noveltyRounds', settings.noveltyRounds)
-      settings.searchLimit = read('searchLimit', settings.searchLimit)
-      if (typeof options.literatureEngine === 'string') settings.literatureEngine = options.literatureEngine
-      window.dispatchEvent(new CustomEvent('mathmodel:notice', { detail: `审稿达标线 ${settings.passScore} 分` }))
-    })
-    .catch(() => undefined)
-
-  /** 已绑定 projectDir 的调用器。用 function 表达式而不是箭头泛型：.tsx 里 `<T>` 会被当成 JSX。 */
-  const scopedCall = (): MethodCall => {
-    const projectDir = requireProjectDir(ctx)
-    return function scoped<T>(method: string, args: unknown[]): Promise<T> {
-      return call<T>(method, [projectDir, ...args])
-    }
-  }
-
-  /** 新视图的数据源都走 Remote：项目没初始化时回落成 no-project，让界面给出一键初始化的入口。 */
-  const projectCall = async <T,>(run: (callBound: MethodCall) => Promise<T>): Promise<T | { kind: 'no-project' } | { kind: 'no-session' }> => {
-    if (currentSessionId(ctx.sessions) === null) return { kind: 'no-session' }
-    try {
-      return await run(scopedCall())
-    } catch (error) {
-      if (isNotInitialized(error)) return { kind: 'no-project' }
-      notifyError(error)
-      return { kind: 'no-project' }
-    }
-  }
-  const explorer: ExplorerApi = {
-    gateway: ctx.remote.workspaceFiles,
-    session: () => currentSessionId(ctx.sessions),
-    loadGroups: async (signal?: AbortSignal) => {
-      const sessionId = currentSessionId(ctx.sessions)
-      const gateway = ctx.remote.workspaceFiles
-      if (sessionId === null || gateway === undefined) return null
-      const project = await loadProjectForSession(gateway, sessionId, signal)
-      if (project === null) return { sessionId, groups: [] }
-      return { sessionId, groups: await listGroups(gateway, sessionId, project, signal) }
-    },
-    search: async (query: string, signal?: AbortSignal) => {
-      const sessionId = currentSessionId(ctx.sessions)
-      const gateway = ctx.remote.workspaceFiles
-      if (sessionId === null || gateway === undefined) return { groups: [], truncated: false }
-      const result = await searchFiles(gateway, sessionId, query, signal)
-      return result ?? { groups: [], truncated: false }
-    },
-    readText: async (path: string, offset: number, signal?: AbortSignal) => {
-      const sessionId = currentSessionId(ctx.sessions)
-      const gateway = ctx.remote.workspaceFiles
-      if (sessionId === null || gateway === undefined) return null
-      // limit 缺省 = 宿主 maxLines：显式传更大的 limit 会 bad-request。
-      const result = await settle(() => gateway.read(sessionId, path, { offset }, signal))
-      if (result === null) return null
-      const text = result.text ?? ''
-      return { text, eof: result.eof === true, lines: text.split('\n').length, bytes: typeof result.bytes === 'number' ? result.bytes : null }
-    },
-    readBinary: async (path: string, maxBytes: number, signal?: AbortSignal) => {
-      const sessionId = currentSessionId(ctx.sessions)
-      const gateway = ctx.remote.workspaceFiles
-      if (sessionId === null || gateway === undefined) return null
-      return readBytesWhole(gateway, sessionId, path, maxBytes, signal)
-    },
-    readWholeText: async (path: string) => {
-      const projectDir = requireProjectDir(ctx)
-      const result = await callRemote<{ content: string }>(ctx.remote, 'readText', [projectDir, path])
-      return result.content
-    },
-    writeText: async (path: string, content: string) => {
-      const projectDir = requireProjectDir(ctx)
-      await callRemote(ctx.remote, 'writeText', [projectDir, path, content])
-      notifyChanged()
-    },
-    createFile: async (path: string, content: string) => {
-      const projectDir = requireProjectDir(ctx)
-      const result = await callRemote<{ created: boolean }>(ctx.remote, 'createFile', [projectDir, path, content])
-      notifyChanged()
-      return result
-    },
-    deleteFile: async (path: string) => {
-      const projectDir = requireProjectDir(ctx)
-      await callRemote(ctx.remote, 'deleteFile', [projectDir, path])
-      notifyChanged()
-    },
-    renameFile: async (from: string, to: string) => {
-      const projectDir = requireProjectDir(ctx)
-      await callRemote(ctx.remote, 'renameFile', [projectDir, from, to])
-      notifyChanged()
-    },
-    askAi: (path: string) => {
-      const kind = kindOf(path)
-      const task =
-        kind === 'image'
-          ? `请解释这张图（${path}）的表达与可能问题，只给建议，不要修改文件。`
-          : kind === 'pdf'
-            ? `请总结 ${path} 的内容与在当前项目里的作用，只给解释，不要修改文件。`
-            : `请解释工作区文件「${path}」的内容、作用与可改进点，只给建议，不要修改文件。`
-      ctx.uiWorkspace.startSession(undefined, { prompt: task, whenDraftExists: 'append' })
-    },
-  }
-
-  const api: PanelApi = {
-    overview: () => {
-      const sessionId = currentSessionId(ctx.sessions)
-      if (sessionId === null) return Promise.resolve({ kind: 'no-session' } as PanelModel)
-      return loadPanelModel(ctx, sessionId)
-    },
-    pipeline: () => {
-      const sessionId = currentSessionId(ctx.sessions)
-      if (sessionId === null) return Promise.resolve({ kind: 'no-session' } as PipelineModel)
-      return loadPipelineModel(ctx, sessionId)
-    },
-    figures: async (signal?: AbortSignal) => {
-      const sessionId = currentSessionId(ctx.sessions)
-      const gateway = ctx.remote.workspaceFiles
-      if (sessionId === null || gateway === undefined) return null
-      const project = await loadProjectForSession(gateway, sessionId, signal)
-      if (project === null) return { sessionId, items: [] }
-      return { sessionId, items: await listFigures(gateway, sessionId, project, signal) }
-    },
-    research: () => projectCall((callBound) => loadResearchModel(callBound)),
-    lab: () => projectCall((callBound) => loadLabModel(callBound)),
-    explorer,
-    passScore: () => settings.passScore,
+  const createApi = (boundSessionId: string | undefined): PanelApi => {
+    const ctx: PanelContext = boundSessionId === undefined ? outer : { ...outer, sessionId: boundSessionId }
     /**
-     * 一次「探测 → 预填 → 确认」，取代原来的四连 window.prompt。
-     * 探测出的引擎、语言、标题已经填在表单里，用户通常直接点确定就能建好骨架。
+     * 生效配置：宿主把 profile 里覆盖后的值回读过来，面板不再硬编码达标线与各上限。
+     * 拿不到就用与宿主默认一致的值，面板照样能显示与操作。
      */
-    startInit: async () => {
-      try {
-        const projectDir = requireProjectDir(ctx)
-        notifyBusy('正在探测工作区…')
-        const probe = await call<ProbeRaw>('probe', [projectDir]).catch((error: unknown) => {
-          notifyError(error)
-          return null
-        })
-        if (probe === null) return
-        const fields: FormField[] = [
-          { name: 'title', label: '项目标题', initial: probe.suggestedTitle, required: true, hint: '探测自正文标题或目录名' },
-          {
-            name: 'kind',
-            label: '项目类型',
-            kind: 'select',
-            initial: probe.kindSuggested,
-            options: [
-              { value: 'contest', label: '数学建模竞赛' },
-              { value: 'paper', label: '科研论文' },
-            ],
-            hint: probe.looksLikeContest ? '正文里有「问题一 / Problem A」一类线索，默认按竞赛' : '没找到赛题线索，默认按科研论文',
-          },
-          {
-            name: 'engine',
-            label: '排版引擎',
-            kind: 'select',
-            initial: probe.engine ?? 'typst',
-            options: [
-              { value: 'typst', label: 'Typst（main.typ）' },
-              { value: 'latex', label: 'LaTeX / xelatex（main.tex）' },
-              { value: 'markdown', label: 'Markdown（paper.md）' },
-            ],
-            hint: probe.engine === null ? '没检测到源文件，先用 Typst' : `检测到 ${probe.engine} 系源文件`,
-          },
-          {
-            name: 'language',
-            label: '论文语言',
-            kind: 'select',
-            initial: probe.language,
-            options: [
-              { value: 'zh', label: '中文' },
-              { value: 'en', label: '英文' },
-            ],
-          },
-          { name: 'contest', label: '赛事标识（科研可留空）', placeholder: 'cumcm / mcm-icm' },
-          { name: 'subProblems', label: '子问题数（可留空）', kind: 'number', placeholder: '3' },
-        ]
-        const values = await askForm('初始化项目', fields, '创建骨架')
-        if (values === null) return
-        const input: Record<string, unknown> = {
-          kind: values.kind,
-          title: fieldText(values, 'title'),
-          language: values.language,
-          engine: values.engine,
-        }
-        const contest = fieldText(values, 'contest')
-        const subProblems = Number(fieldText(values, 'subProblems'))
-        if (contest.length > 0) input.contest = contest
-        if (fieldText(values, 'subProblems').length > 0 && Number.isInteger(subProblems) && subProblems >= 1) input.subProblems = subProblems
-        runPanelTask(call('init', [projectDir, input]).then(() => notify('项目骨架已就绪')))
-      } catch (error) {
-        notifyError(error)
+    const settings = {
+      passScore: 80,
+      reviewEnsemble: 3,
+      ideaCount: 6,
+      ideaReflections: 3,
+      noveltyRounds: 6,
+      searchLimit: 10,
+      literatureEngine: 'semanticscholar',
+    }
+    void call<{ options?: Record<string, unknown> }>('settings', [])
+      .then((result) => {
+        const options = result?.options ?? {}
+        const read = (key: string, fallback: number): number => (typeof options[key] === 'number' ? (options[key] as number) : fallback)
+        settings.passScore = read('reviewPassScore', settings.passScore)
+        settings.reviewEnsemble = read('reviewEnsemble', settings.reviewEnsemble)
+        settings.ideaCount = read('ideaCount', settings.ideaCount)
+        settings.ideaReflections = read('ideaReflections', settings.ideaReflections)
+        settings.noveltyRounds = read('noveltyRounds', settings.noveltyRounds)
+        settings.searchLimit = read('searchLimit', settings.searchLimit)
+        if (typeof options.literatureEngine === 'string') settings.literatureEngine = options.literatureEngine
+        window.dispatchEvent(new CustomEvent('mathmodel:notice', { detail: `审稿达标线 ${settings.passScore} 分` }))
+      })
+      .catch(() => undefined)
+
+    const scopedCall = (): MethodCall => {
+      const projectDir = requireProjectDir(ctx)
+      return function scoped<T>(method: string, args: unknown[]): Promise<T> {
+        return call<T>(method, [projectDir, ...args])
       }
-    },
-    startCheck: () => {
+    }
+
+    /** 新视图的数据源都走 Remote：项目没初始化时回落成 no-project，让界面给出一键初始化的入口。 */
+    const projectCall = async <T,>(run: (callBound: MethodCall) => Promise<T>): Promise<T | { kind: 'no-project' } | { kind: 'no-session' }> => {
+      if (sessionIdOf(ctx) === null) return { kind: 'no-session' }
       try {
-        const projectDir = requireProjectDir(ctx)
-        runPanelTask(call<PanelCheckResult>('check', [projectDir, 'all']).then((result) => {
-          const errors = result.issues.filter((issue) => issue.severity === 'error').length
-          const warnings = result.issues.length - errors
-          window.dispatchEvent(new CustomEvent('mathmodel:check', { detail: result }))
-          window.dispatchEvent(new CustomEvent('mathmodel:notice', { detail: `检查完成：${errors} 个错误，${warnings} 个警告` }))
-        }))
+        return await run(scopedCall())
       } catch (error) {
+        if (isNotInitialized(error)) return { kind: 'no-project' }
         notifyError(error)
+        return { kind: 'no-project' }
       }
-    },
-    recordValue: () => {
-      try {
+    }
+    const explorer: ExplorerApi = {
+      gateway: ctx.remote.workspaceFiles,
+      session: () => sessionIdOf(ctx),
+      loadGroups: async (signal?: AbortSignal) => {
+        const sessionId = sessionIdOf(ctx)
+        const gateway = ctx.remote.workspaceFiles
+        if (sessionId === null || gateway === undefined) return null
+        const project = await loadProjectForSession(gateway, sessionId, signal)
+        if (project === null) return { sessionId, groups: [] }
+        return { sessionId, groups: await listGroups(gateway, sessionId, project, signal) }
+      },
+      search: async (query: string, signal?: AbortSignal) => {
+        const sessionId = sessionIdOf(ctx)
+        const gateway = ctx.remote.workspaceFiles
+        if (sessionId === null || gateway === undefined) return { groups: [], truncated: false }
+        const result = await searchFiles(gateway, sessionId, query, signal)
+        return result ?? { groups: [], truncated: false }
+      },
+      readText: async (path: string, offset: number, signal?: AbortSignal) => {
+        const sessionId = sessionIdOf(ctx)
+        const gateway = ctx.remote.workspaceFiles
+        if (sessionId === null || gateway === undefined) return null
+        // limit 缺省 = 宿主 maxLines：显式传更大的 limit 会 bad-request。
+        const result = await settle(() => gateway.read(sessionId, path, { offset }, signal))
+        if (result === null) return null
+        const text = result.text ?? ''
+        return { text, eof: result.eof === true, lines: text.split('\n').length, bytes: typeof result.bytes === 'number' ? result.bytes : null }
+      },
+      readBinary: async (path: string, maxBytes: number, signal?: AbortSignal) => {
+        const sessionId = sessionIdOf(ctx)
+        const gateway = ctx.remote.workspaceFiles
+        if (sessionId === null || gateway === undefined) return null
+        return readBytesWhole(gateway, sessionId, path, maxBytes, signal)
+      },
+      readWholeText: async (path: string) => {
         const projectDir = requireProjectDir(ctx)
-        void (async () => {
-          const values = await askForm('登记数值', [
-            { name: 'key', label: '数值键', initial: 'p1.result', required: true, hint: '小写，如 p1.rmse；同键覆盖' },
-            { name: 'label', label: '数值名称', initial: '关键结果', required: true },
-            { name: 'value', label: '数值', kind: 'number', initial: '0', required: true },
-            { name: 'unit', label: '单位（可留空）' },
-            { name: 'source', label: '来源脚本', initial: 'code/main.py', required: true, hint: '相对项目根' },
-          ], '登记')
-          if (values === null) return
-          const raw = fieldText(values, 'value')
-          const numeric = Number(raw)
-          const entry: Record<string, unknown> = { key: fieldText(values, 'key'), label: fieldText(values, 'label'), value: Number.isFinite(numeric) ? numeric : raw, source: fieldText(values, 'source') }
-          const unit = fieldText(values, 'unit')
-          if (unit.length > 0) entry.unit = unit
-          runPanelTask(call('record', [projectDir, [entry]]).then(() => notify(`已登记 ${String(entry.key)}`)))
-        })()
-      } catch (error) {
-        notifyError(error)
-      }
-    },
-    addTerm: () => {
-      try {
+        const result = await callRemote<{ content: string }>(ctx.remote, 'readText', [projectDir, path])
+        return result.content
+      },
+      writeText: async (path: string, content: string) => {
         const projectDir = requireProjectDir(ctx)
-        void (async () => {
-          const values = await askForm('添加术语', [
-            { name: 'term', label: '源文术语', required: true },
-            { name: 'translation', label: '规定译法', required: true },
-            { name: 'note', label: '备注（可留空）' },
-          ], '登记')
-          if (values === null) return
-          const entry: Record<string, unknown> = { term: fieldText(values, 'term'), translation: fieldText(values, 'translation') }
-          const note = fieldText(values, 'note')
-          if (note.length > 0) entry.note = note
-          runPanelTask(call('glossary', [projectDir, [entry]]).then(() => notify(`已登记术语 ${String(entry.term)}`)))
-        })()
-      } catch (error) {
-        notifyError(error)
-      }
-    },
-    addLibrary: () => {
-      try {
+        await callRemote(ctx.remote, 'writeText', [projectDir, path, content])
+        notifyChanged()
+      },
+      createFile: async (path: string, content: string) => {
         const projectDir = requireProjectDir(ctx)
-        void (async () => {
-          const year = String(new Date().getFullYear())
-          const values = await askForm('登记文献', [
-            { name: 'title', label: '文献标题', required: true },
-            { name: 'authors', label: '作者（逗号分隔）', required: true, placeholder: 'Smith, Lee' },
-            { name: 'year', label: '年份', kind: 'number', initial: year, required: true },
-            { name: 'key', label: '文献键（留空自动生成）', hint: '小写字母数字，如 smith2024deep' },
-            { name: 'venue', label: '期刊/会议（可留空）' },
-            { name: 'doi', label: 'DOI（可留空）', placeholder: '10.xxxx/abcd' },
-            { name: 'file', label: '文献文件路径（可留空）', placeholder: 'library/smith2024deep.pdf' },
-          ], '登记')
-          if (values === null) return
-          const title = fieldText(values, 'title')
-          const authors = fieldText(values, 'authors').split(/[,，]/).map((item) => item.trim()).filter(Boolean)
-          const entry = {
-            key: fieldText(values, 'key').length > 0 ? fieldText(values, 'key') : autoKey(title, values.year),
-            title,
-            authors: authors.length > 0 ? authors : ['Unknown'],
-            year: Number(values.year),
-            ...pickField(values, 'venue'),
-            ...pickField(values, 'doi'),
-            ...pickField(values, 'file'),
-          }
-          runPanelTask(call('library', [projectDir, [entry]]).then(() => notify(`已登记 ${entry.key}`)))
-        })()
-      } catch (error) {
-        notifyError(error)
-      }
-    },
-    /** 面板直接检索 Semantic Scholar / OpenAlex，选中即入库——不必让 AI 代查代填。 */
-    searchLibrary: () => {
-      try {
+        const result = await callRemote<{ created: boolean }>(ctx.remote, 'createFile', [projectDir, path, content])
+        notifyChanged()
+        return result
+      },
+      deleteFile: async (path: string) => {
         const projectDir = requireProjectDir(ctx)
-        void (async () => {
-          const values = await askForm('检索文献', [
-            { name: 'query', label: '检索词', required: true, placeholder: 'layer-wise learning rate transformer' },
+        await callRemote(ctx.remote, 'deleteFile', [projectDir, path])
+        notifyChanged()
+      },
+      renameFile: async (from: string, to: string) => {
+        const projectDir = requireProjectDir(ctx)
+        await callRemote(ctx.remote, 'renameFile', [projectDir, from, to])
+        notifyChanged()
+      },
+      askAi: (path: string) => {
+        const kind = kindOf(path)
+        const task =
+          kind === 'image'
+            ? `请解释这张图（${path}）的表达与可能问题，只给建议，不要修改文件。`
+            : kind === 'pdf'
+              ? `请总结 ${path} 的内容与在当前项目里的作用，只给解释，不要修改文件。`
+              : `请解释工作区文件「${path}」的内容、作用与可改进点，只给建议，不要修改文件。`
+        ctx.uiWorkspace.startSession(undefined, { prompt: task, whenDraftExists: 'append' })
+      },
+    }
+
+    const api: PanelApi = {
+      overview: () => {
+        const sessionId = sessionIdOf(ctx)
+        if (sessionId === null) return Promise.resolve({ kind: 'no-session' } as PanelModel)
+        return loadPanelModel(ctx, sessionId)
+      },
+      pipeline: () => {
+        const sessionId = sessionIdOf(ctx)
+        if (sessionId === null) return Promise.resolve({ kind: 'no-session' } as PipelineModel)
+        return loadPipelineModel(ctx, sessionId)
+      },
+      figures: async (signal?: AbortSignal) => {
+        const sessionId = sessionIdOf(ctx)
+        const gateway = ctx.remote.workspaceFiles
+        if (sessionId === null || gateway === undefined) return null
+        const project = await loadProjectForSession(gateway, sessionId, signal)
+        if (project === null) return { sessionId, items: [] }
+        return { sessionId, items: await listFigures(gateway, sessionId, project, signal) }
+      },
+      research: () => projectCall((callBound) => loadResearchModel(callBound)),
+      lab: () => projectCall((callBound) => loadLabModel(callBound)),
+      explorer,
+      passScore: () => settings.passScore,
+      /**
+       * 一次「探测 → 预填 → 确认」，取代原来的四连 window.prompt。
+       * 探测出的引擎、语言、标题已经填在表单里，用户通常直接点确定就能建好骨架。
+       */
+      startInit: async () => {
+        try {
+          const projectDir = requireProjectDir(ctx)
+          notifyBusy('正在探测工作区…')
+          const probe = await call<ProbeRaw>('probe', [projectDir]).catch((error: unknown) => {
+            notifyError(error)
+            return null
+          })
+          if (probe === null) return
+          const fields: FormField[] = [
+            { name: 'title', label: '项目标题', initial: probe.suggestedTitle, required: true, hint: '探测自正文标题或目录名' },
             {
-              name: 'engine',
-              label: '检索引擎',
+              name: 'kind',
+              label: '项目类型',
               kind: 'select',
-              initial: settings.literatureEngine,
+              initial: probe.kindSuggested,
               options: [
-                { value: 'semanticscholar', label: 'Semantic Scholar（含 bibtex）' },
-                { value: 'openalex', label: 'OpenAlex（限流宽松）' },
+                { value: 'contest', label: '数学建模竞赛' },
+                { value: 'paper', label: '科研论文' },
               ],
-            },
-            { name: 'limit', label: '取回条数', kind: 'number', initial: String(settings.searchLimit) },
-          ], '检索')
-          if (values === null) return
-          const limit = Number(values.limit)
-          notifyBusy('正在检索文献…')
-          const result = await call<{ papers: Array<{ key: string; title: string; authors: string[]; year: number; venue?: string; doi?: string; registered: boolean }> }>(
-            'searchLiterature',
-            [projectDir, { query: fieldText(values, 'query'), engine: values.engine, limit: Number.isFinite(limit) ? limit : undefined }],
-          )
-          window.dispatchEvent(new CustomEvent('mathmodel:notice', { detail: `检索到 ${result.papers.length} 篇，在「研究」页勾选入库` }))
-          const picked = result.papers.slice(0, 8)
-          if (picked.length === 0) return
-          const pickedValues = await askForm(
-            '选择要入库的文献（填序号，逗号分隔；留空取消）',
-            [
-              {
-                name: 'indexes',
-                label: picked.map((paper, index) => `${index + 1}. ${paper.title}（${paper.authors[0] ?? '?'} ${String(paper.year)}）${paper.registered ? ' [已在库]' : ''}`).join('\n'),
-                kind: 'area',
-                placeholder: '1,3',
-                required: true,
-              },
-            ],
-            '入库',
-          )
-          if (pickedValues === null) return
-          const wanted = pickedValues.indexes
-            .split(/[,，\s]+/)
-            .map((item) => Number(item) - 1)
-            .filter((index) => Number.isInteger(index) && index >= 0 && index < picked.length)
-            .map((index) => picked[index])
-          if (wanted.length === 0) return
-          runPanelTask(call<{ stored: number }>('registerPapers', [projectDir, wanted]).then((stored) => notify(`已登记 ${stored.stored} 篇文献`)))
-        })()
-      } catch (error) {
-        notifyError(error)
-      }
-    },
-    setupTranslate: () => {
-      try {
-        const projectDir = requireProjectDir(ctx)
-        void (async () => {
-          const values = await askForm('建立翻译工作区', [
-            { name: 'source', label: '源文路径（文件或目录）', initial: 'paper/source.md', required: true },
-            { name: 'target', label: '译文路径（文件或目录）', initial: 'paper/target.md', required: true },
-            {
-              name: 'targetLang',
-              label: '译文语言',
-              kind: 'select',
-              initial: 'zh',
-              options: [
-                { value: 'zh', label: '译成中文' },
-                { value: 'en', label: '译成英文' },
-              ],
+              hint: probe.looksLikeContest ? '正文里有「问题一 / Problem A」一类线索，默认按竞赛' : '没找到赛题线索，默认按科研论文',
             },
             {
               name: 'engine',
               label: '排版引擎',
               kind: 'select',
-              initial: 'markdown',
+              initial: probe.engine ?? 'typst',
               options: [
-                { value: 'typst', label: 'Typst' },
-                { value: 'latex', label: 'LaTeX' },
-                { value: 'markdown', label: 'Markdown' },
+                { value: 'typst', label: 'Typst（main.typ）' },
+                { value: 'latex', label: 'LaTeX / xelatex（main.tex）' },
+                { value: 'markdown', label: 'Markdown（paper.md）' },
               ],
+              hint: probe.engine === null ? '没检测到源文件，先用 Typst' : `检测到 ${probe.engine} 系源文件`,
             },
-          ], '建立')
-          if (values === null) return
-          runPanelTask(
-            call('translateWorkspace', [projectDir, { source: fieldText(values, 'source'), target: fieldText(values, 'target'), targetLang: values.targetLang, engine: values.engine }])
-              .then(() => notify('翻译工作区已建立')),
-          )
-        })()
-      } catch (error) {
-        notifyError(error)
-      }
-    },
-    startTranslate: () => {
-      try {
-        const projectDir = requireProjectDir(ctx)
-        notifyBusy('正在调用宿主当前模型翻译下一节…')
-        runPanelTask(call<{ done: boolean; written: string | null }>('translateContinue', [projectDir]).then((result) => {
-          notify(result.done ? '全部章节已翻译' : `已写回 ${result.written}`)
-        }))
-      } catch (error) {
-        notifyError(error)
-      }
-    },
-    startWorkflow: () => {
-      try {
-        const projectDir = requireProjectDir(ctx)
-        runPanelTask(call('workflowStart', [projectDir, '']).then(() => notify('工作流已启动')))
-      } catch (error) {
-        notifyError(error)
-      }
-    },
-    approveGate: (step: string) => {
-      try {
-        const projectDir = requireProjectDir(ctx)
-        runPanelTask(call('workflowApprove', [projectDir, step, 'approve', '']).then(() => notify('已记录：确认继续')))
-      } catch (error) {
-        notifyError(error)
-      }
-    },
-    reviseGate: (step: string) => {
-      try {
-        const projectDir = requireProjectDir(ctx)
-        void (async () => {
-          const values = await askForm('提交修改意见', [{ name: 'comment', label: '要改什么', kind: 'area', required: true, hint: '会记进 .mma/workflow.json，该步骤继续停在等你拍板' }], '记录意见')
-          if (values === null) return
-          runPanelTask(call('workflowApprove', [projectDir, step, 'revise', fieldText(values, 'comment')]).then(() => notify('已记录修改意见')))
-        })()
-      } catch (error) {
-        notifyError(error)
-      }
-    },
-    /** 一键 ensemble 审稿：N 路独立评审 → Area Chair 元审 → 数值维度取均值 → 反思精炼。 */
-    startReview: () => {
-      try {
-        const projectDir = requireProjectDir(ctx)
-        void (async () => {
-          const status = await call<{ rounds: Array<{ round: number; executor?: string }> }>('reviewStatus', [projectDir])
-          const round = status.rounds.reduce((max, item) => Math.max(max, item.round), 0) + 1
-          const lastExecutor = [...status.rounds].reverse().find((item) => typeof item.executor === 'string' && item.executor.length > 0)?.executor ?? 'deepseek-chat'
-          const values = await askForm(`发起第 ${round} 轮审稿`, [
-            { name: 'executor', label: '执行者模型', initial: lastExecutor, required: true, hint: '写论文/跑实验的那一路；评审者用宿主当前模型，两者必须不同' },
             {
-              name: 'ensemble',
-              label: '审稿路数',
+              name: 'language',
+              label: '论文语言',
               kind: 'select',
-              initial: String(settings.reviewEnsemble),
+              initial: probe.language,
               options: [
-                { value: '1', label: '1 路（单审，省 token）' },
-                { value: '3', label: '3 路 + 元审（推荐）' },
-                { value: '5', label: '5 路 + 元审（最稳）' },
+                { value: 'zh', label: '中文' },
+                { value: 'en', label: '英文' },
               ],
             },
-          ], '开始审稿')
+            { name: 'contest', label: '赛事标识（科研可留空）', placeholder: 'cumcm / mcm-icm' },
+            { name: 'subProblems', label: '子问题数（可留空）', kind: 'number', placeholder: '3' },
+          ]
+          const values = await askForm('初始化项目', fields, '创建骨架')
           if (values === null) return
-          const reviewers = Number(values.ensemble)
-          notifyBusy(`正在跑 ${values.ensemble} 路审稿（含元审与反思）…`)
-          runPanelTask(call<{ passed: boolean; round: { score: number } }>('reviewRun', [projectDir, round, values.executor.trim(), Number.isFinite(reviewers) ? reviewers : 0]).then((result) => {
-            notify(`第 ${round} 轮审稿完成：${result.round.score} 分（达标线 ${settings.passScore}）${result.passed ? '，已达标' : '，未达标'}`)
+          const input: Record<string, unknown> = {
+            kind: values.kind,
+            title: fieldText(values, 'title'),
+            language: values.language,
+            engine: values.engine,
+          }
+          const contest = fieldText(values, 'contest')
+          const subProblems = Number(fieldText(values, 'subProblems'))
+          if (contest.length > 0) input.contest = contest
+          if (fieldText(values, 'subProblems').length > 0 && Number.isInteger(subProblems) && subProblems >= 1) input.subProblems = subProblems
+          runPanelTask(call('init', [projectDir, input]).then(() => notify('项目骨架已就绪')))
+        } catch (error) {
+          notifyError(error)
+        }
+      },
+      startCheck: () => {
+        try {
+          const projectDir = requireProjectDir(ctx)
+          runPanelTask(call<PanelCheckResult>('check', [projectDir, 'all']).then((result) => {
+            const errors = result.issues.filter((issue) => issue.severity === 'error').length
+            const warnings = result.issues.length - errors
+            window.dispatchEvent(new CustomEvent('mathmodel:check', { detail: result }))
+            window.dispatchEvent(new CustomEvent('mathmodel:notice', { detail: `检查完成：${errors} 个错误，${warnings} 个警告` }))
           }))
-        })()
-      } catch (error) {
-        notifyError(error)
-      }
-    },
-    makeFixTasks: () => {
-      try {
-        const projectDir = requireProjectDir(ctx)
-        notifyBusy('正在把审稿意见转成修改清单…')
-        runPanelTask(call<{ tasks: unknown[]; file: string }>('reviewFixTasks', [projectDir, {}]).then((result) => {
-          notify(`已生成 ${result.tasks.length} 条修改任务：${result.file}`)
-        }))
-      } catch (error) {
-        notifyError(error)
-      }
-    },
-    generateIdeas: () => {
-      try {
-        const projectDir = requireProjectDir(ctx)
-        void (async () => {
-          const values = await askForm('生成研究想法', [
-            { name: 'direction', label: '本轮研究方向（可留空）', kind: 'area', placeholder: '在不增加标注成本的前提下提升小样本泛化' },
-            { name: 'count', label: '生成数量', kind: 'number', initial: String(settings.ideaCount), hint: `上限 20；每个想法都会做多轮反思` },
-            { name: 'reflections', label: '每个想法的反思轮数', kind: 'number', initial: String(settings.ideaReflections) },
-          ], '开始生成')
-          if (values === null) return
-          const count = Number(values.count)
-          const reflections = Number(values.reflections)
-          notifyBusy(`正在生成 ${values.count} 个想法（逐个多轮反思，会比较慢）…`)
-          runPanelTask(
-            call<{ added: number; report: string; skipped: string[] }>('generateIdeas', [
-              projectDir,
-              { direction: fieldText(values, 'direction'), ...(Number.isFinite(count) ? { count } : {}), ...(Number.isFinite(reflections) ? { reflections } : {}) },
-            ]).then((result) => notify(`新增 ${result.added} 个想法，报告已写入 ${result.report}${result.skipped.length > 0 ? `；${result.skipped.length} 个未成功` : ''}`)),
-          )
-        })()
-      } catch (error) {
-        notifyError(error)
-      }
-    },
-    refineIdea: (name: string) => {
-      try {
-        const projectDir = requireProjectDir(ctx)
-        void (async () => {
-          const values = await askForm(`精炼想法 ${name}`, [{ name: 'instruction', label: '改进要求（可留空）', kind: 'area', placeholder: '换成不需要额外标注数据的做法，并收紧可行性评分' }], '精炼')
-          if (values === null) return
-          notifyBusy(`正在精炼 ${name}…`)
-          runPanelTask(call('refineIdea', [projectDir, { name, ...(fieldText(values, 'instruction').length > 0 ? { instruction: fieldText(values, 'instruction') } : {}) }]).then(() => notify('已精炼')))
-        })()
-      } catch (error) {
-        notifyError(error)
-      }
-    },
-    removeIdea: (name: string) => {
-      try {
-        const projectDir = requireProjectDir(ctx)
-        void (async () => {
-          const values = await askForm(`删除想法 ${name}`, [{ name: 'confirm', label: '输入想法名以确认删除', required: true, hint: '只删档案里的这一条，报告会被重渲染' }], '删除')
-          if (values === null || fieldText(values, 'confirm') !== name) return
-          runPanelTask(call('removeIdea', [projectDir, name]).then(() => notify(`已删除 ${name}`)))
-        })()
-      } catch (error) {
-        notifyError(error)
-      }
-    },
-    checkNovelty: (name: string) => {
-      try {
-        const projectDir = requireProjectDir(ctx)
-        void (async () => {
-          const values = await askForm(`新颖性验证：${name}`, [
-            {
-              name: 'engine',
-              label: '检索引擎',
-              kind: 'select',
-              initial: settings.literatureEngine,
-              options: [
-                { value: 'semanticscholar', label: 'Semantic Scholar' },
-                { value: 'openalex', label: 'OpenAlex' },
-              ],
-            },
-            { name: 'rounds', label: '最多检索几轮', kind: 'number', initial: String(settings.noveltyRounds), hint: '用尽仍未下结论时按「不新颖」处理' },
-          ], '开始验证')
-          if (values === null) return
-          const rounds = Number(values.rounds)
-          notifyBusy('正在多轮检索并判定新颖性…')
-          runPanelTask(
-            call<{ verdict: { novel: boolean; evidence: string[] }; report: string }>('checkNovelty', [
-              projectDir,
-              { name, engine: values.engine, ...(Number.isFinite(rounds) ? { rounds } : {}) },
-            ]).then((result) => notify(`判定：${result.verdict.novel ? '新颖' : '与已有工作重叠'}；命中 ${result.verdict.evidence.length} 篇，报告在 ${result.report}`)),
-          )
-        })()
-      } catch (error) {
-        notifyError(error)
-      }
-    },
-    planExperiments: () => {
-      try {
-        const projectDir = requireProjectDir(ctx)
-        void (async () => {
-          const values = await askForm('规划实验闭环', [
-            { name: 'script', label: '主实验脚本', placeholder: 'code/experiment.py', hint: '留空则按目录内容自动挑一个最像的' },
-            { name: 'idea', label: '绑定想法名（可留空）', placeholder: 'layer_wise_lr' },
-          ], '生成计划')
-          if (values === null) return
-          const input: Record<string, unknown> = {}
-          if (fieldText(values, 'script').length > 0) input.script = fieldText(values, 'script')
-          if (fieldText(values, 'idea').length > 0) input.idea = fieldText(values, 'idea')
-          notifyBusy('正在让模型规划实验清单…')
-          runPanelTask(call<{ plan: string[] }>('planExperiments', [projectDir, input]).then((result) => notify(`已规划 ${result.plan.length} 次运行`)))
-        })()
-      } catch (error) {
-        notifyError(error)
-      }
-    },
-    /** 把想法绑进实验档案，后续每轮改码都以它为靶子。 */
-    bindIdea: (name: string) => {
-      try {
-        const projectDir = requireProjectDir(ctx)
-        runPanelTask(call('bindExperiment', [projectDir, { idea: name }]).then(() => notify(`实验已绑定想法 ${name}，切到「实验」页开跑`)))
-      } catch (error) {
-        notifyError(error)
-      }
-    },
-    /** 一键推进一步：模型改脚本 → 沙箱执行 → 收结果登记 → 写报告。 */
-    stepExperiment: (input?: { note?: string; skipCodeChange?: boolean; force?: boolean }) => {
-      try {
-        const projectDir = requireProjectDir(ctx)
-        void (async () => {
-          let payload: Record<string, unknown> = { ...(input ?? {}) }
-          if (input === undefined) {
-            const values = await askForm(
-              '跑下一步实验',
+        } catch (error) {
+          notifyError(error)
+        }
+      },
+      recordValue: () => {
+        try {
+          const projectDir = requireProjectDir(ctx)
+          void (async () => {
+            const values = await askForm('登记数值', [
+              { name: 'key', label: '数值键', initial: 'p1.result', required: true, hint: '小写，如 p1.rmse；同键覆盖' },
+              { name: 'label', label: '数值名称', initial: '关键结果', required: true },
+              { name: 'value', label: '数值', kind: 'number', initial: '0', required: true },
+              { name: 'unit', label: '单位（可留空）' },
+              { name: 'source', label: '来源脚本', initial: 'code/main.py', required: true, hint: '相对项目根' },
+            ], '登记')
+            if (values === null) return
+            const raw = fieldText(values, 'value')
+            const numeric = Number(raw)
+            const entry: Record<string, unknown> = { key: fieldText(values, 'key'), label: fieldText(values, 'label'), value: Number.isFinite(numeric) ? numeric : raw, source: fieldText(values, 'source') }
+            const unit = fieldText(values, 'unit')
+            if (unit.length > 0) entry.unit = unit
+            runPanelTask(call('record', [projectDir, [entry]]).then(() => notify(`已登记 ${String(entry.key)}`)))
+          })()
+        } catch (error) {
+          notifyError(error)
+        }
+      },
+      addTerm: () => {
+        try {
+          const projectDir = requireProjectDir(ctx)
+          void (async () => {
+            const values = await askForm('添加术语', [
+              { name: 'term', label: '源文术语', required: true },
+              { name: 'translation', label: '规定译法', required: true },
+              { name: 'note', label: '备注（可留空）' },
+            ], '登记')
+            if (values === null) return
+            const entry: Record<string, unknown> = { term: fieldText(values, 'term'), translation: fieldText(values, 'translation') }
+            const note = fieldText(values, 'note')
+            if (note.length > 0) entry.note = note
+            runPanelTask(call('glossary', [projectDir, [entry]]).then(() => notify(`已登记术语 ${String(entry.term)}`)))
+          })()
+        } catch (error) {
+          notifyError(error)
+        }
+      },
+      addLibrary: () => {
+        try {
+          const projectDir = requireProjectDir(ctx)
+          void (async () => {
+            const year = String(new Date().getFullYear())
+            const values = await askForm('登记文献', [
+              { name: 'title', label: '文献标题', required: true },
+              { name: 'authors', label: '作者（逗号分隔）', required: true, placeholder: 'Smith, Lee' },
+              { name: 'year', label: '年份', kind: 'number', initial: year, required: true },
+              { name: 'key', label: '文献键（留空自动生成）', hint: '小写字母数字，如 smith2024deep' },
+              { name: 'venue', label: '期刊/会议（可留空）' },
+              { name: 'doi', label: 'DOI（可留空）', placeholder: '10.xxxx/abcd' },
+              { name: 'file', label: '文献文件路径（可留空）', placeholder: 'library/smith2024deep.pdf' },
+            ], '登记')
+            if (values === null) return
+            const title = fieldText(values, 'title')
+            const authors = fieldText(values, 'authors').split(/[,，]/).map((item) => item.trim()).filter(Boolean)
+            const entry = {
+              key: fieldText(values, 'key').length > 0 ? fieldText(values, 'key') : autoKey(title, values.year),
+              title,
+              authors: authors.length > 0 ? authors : ['Unknown'],
+              year: Number(values.year),
+              ...pickField(values, 'venue'),
+              ...pickField(values, 'doi'),
+              ...pickField(values, 'file'),
+            }
+            runPanelTask(call('library', [projectDir, [entry]]).then(() => notify(`已登记 ${entry.key}`)))
+          })()
+        } catch (error) {
+          notifyError(error)
+        }
+      },
+      /** 面板直接检索 Semantic Scholar / OpenAlex，选中即入库——不必让 AI 代查代填。 */
+      searchLibrary: () => {
+        try {
+          const projectDir = requireProjectDir(ctx)
+          void (async () => {
+            const values = await askForm('检索文献', [
+              { name: 'query', label: '检索词', required: true, placeholder: 'layer-wise learning rate transformer' },
+              {
+                name: 'engine',
+                label: '检索引擎',
+                kind: 'select',
+                initial: settings.literatureEngine,
+                options: [
+                  { value: 'semanticscholar', label: 'Semantic Scholar（含 bibtex）' },
+                  { value: 'openalex', label: 'OpenAlex（限流宽松）' },
+                ],
+              },
+              { name: 'limit', label: '取回条数', kind: 'number', initial: String(settings.searchLimit) },
+            ], '检索')
+            if (values === null) return
+            const limit = Number(values.limit)
+            notifyBusy('正在检索文献…')
+            const result = await call<{ papers: Array<{ key: string; title: string; authors: string[]; year: number; venue?: string; doi?: string; registered: boolean }> }>(
+              'searchLiterature',
+              [projectDir, { query: fieldText(values, 'query'), engine: values.engine, limit: Number.isFinite(limit) ? limit : undefined }],
+            )
+            window.dispatchEvent(new CustomEvent('mathmodel:notice', { detail: `检索到 ${result.papers.length} 篇，在「研究」页勾选入库` }))
+            const picked = result.papers.slice(0, 8)
+            if (picked.length === 0) return
+            const pickedValues = await askForm(
+              '选择要入库的文献（填序号，逗号分隔；留空取消）',
               [
-                { name: 'note', label: '本轮额外要求（可留空）', kind: 'area', placeholder: '只扫学习率，别动 batch size' },
                 {
-                  name: 'mode',
-                  label: '本轮做什么',
-                  kind: 'select',
-                  initial: 'change-and-run',
-                  options: [
-                    { value: 'change-and-run', label: '改脚本并运行（推荐）' },
-                    { value: 'run-only', label: '不改脚本，直接再跑一次' },
-                  ],
+                  name: 'indexes',
+                  label: picked.map((paper, index) => `${index + 1}. ${paper.title}（${paper.authors[0] ?? '?'} ${String(paper.year)}）${paper.registered ? ' [已在库]' : ''}`).join('\n'),
+                  kind: 'area',
+                  placeholder: '1,3',
+                  required: true,
                 },
               ],
-              '开始',
+              '入库',
             )
+            if (pickedValues === null) return
+            const wanted = pickedValues.indexes
+              .split(/[,，\s]+/)
+              .map((item) => Number(item) - 1)
+              .filter((index) => Number.isInteger(index) && index >= 0 && index < picked.length)
+              .map((index) => picked[index])
+            if (wanted.length === 0) return
+            runPanelTask(call<{ stored: number }>('registerPapers', [projectDir, wanted]).then((stored) => notify(`已登记 ${stored.stored} 篇文献`)))
+          })()
+        } catch (error) {
+          notifyError(error)
+        }
+      },
+      setupTranslate: () => {
+        try {
+          const projectDir = requireProjectDir(ctx)
+          void (async () => {
+            const values = await askForm('建立翻译工作区', [
+              { name: 'source', label: '源文路径（文件或目录）', initial: 'paper/source.md', required: true },
+              { name: 'target', label: '译文路径（文件或目录）', initial: 'paper/target.md', required: true },
+              {
+                name: 'targetLang',
+                label: '译文语言',
+                kind: 'select',
+                initial: 'zh',
+                options: [
+                  { value: 'zh', label: '译成中文' },
+                  { value: 'en', label: '译成英文' },
+                ],
+              },
+              {
+                name: 'engine',
+                label: '排版引擎',
+                kind: 'select',
+                initial: 'markdown',
+                options: [
+                  { value: 'typst', label: 'Typst' },
+                  { value: 'latex', label: 'LaTeX' },
+                  { value: 'markdown', label: 'Markdown' },
+                ],
+              },
+            ], '建立')
             if (values === null) return
-            payload = { ...(fieldText(values, 'note').length > 0 ? { note: fieldText(values, 'note') } : {}), skipCodeChange: values.mode === 'run-only' }
-          }
-          notifyBusy('正在推进实验（改码 → 运行 → 收结果）…')
-          runPanelTask(
-            call<{ note: string; completed: boolean; report: string }>('stepExperiment', [projectDir, payload]).then((result) => {
-              notify(`${result.note}${result.completed ? '；闭环已结束，报告在 ' + result.report : ''}`)
-            }),
-          )
-        })()
-      } catch (error) {
-        notifyError(error)
-      }
-    },
-    experimentNotes: () => {
-      try {
-        const projectDir = requireProjectDir(ctx)
-        notifyBusy('正在把运行记录整理成论文素材…')
-        runPanelTask(call<{ report: string }>('experimentNotes', [projectDir]).then((result) => notify(`素材已写入 ${result.report}`)))
-      } catch (error) {
-        notifyError(error)
-      }
-    },
-    reopenExperiment: () => {
-      try {
-        const projectDir = requireProjectDir(ctx)
-        runPanelTask(call('reopenExperiment', [projectDir]).then(() => notify('已重新开启实验闭环')))
-      } catch (error) {
-        notifyError(error)
-      }
-    },
-    replanFigure: (path: string) => {
-      try {
-        const projectDir = requireProjectDir(ctx)
-        void (async () => {
-          const values = await askForm('重绘图表', [
-            { name: 'instruction', label: '重绘要求', kind: 'area', required: true, initial: '保留数据含义，改为更清晰的学术图表', hint: '图表类型、配色、坐标轴、图例等' },
-            { name: 'path', label: '目标图片', initial: path, required: true },
-          ], '开始重绘')
-          if (values === null) return
-          notifyBusy('正在调用宿主当前模型重绘图表…')
-          runPanelTask(call('figureReplan', [projectDir, fieldText(values, 'path'), fieldText(values, 'instruction')]).then(() => notify(`图表已重绘：${fieldText(values, 'path')}`)))
-        })()
-      } catch (error) {
-        notifyError(error)
-      }
-    },
+            runPanelTask(
+              call('translateWorkspace', [projectDir, { source: fieldText(values, 'source'), target: fieldText(values, 'target'), targetLang: values.targetLang, engine: values.engine }])
+                .then(() => notify('翻译工作区已建立')),
+            )
+          })()
+        } catch (error) {
+          notifyError(error)
+        }
+      },
+      startTranslate: () => {
+        try {
+          const projectDir = requireProjectDir(ctx)
+          notifyBusy('正在调用宿主当前模型翻译下一节…')
+          runPanelTask(call<{ done: boolean; written: string | null }>('translateContinue', [projectDir]).then((result) => {
+            notify(result.done ? '全部章节已翻译' : `已写回 ${result.written}`)
+          }))
+        } catch (error) {
+          notifyError(error)
+        }
+      },
+      startWorkflow: () => {
+        try {
+          const projectDir = requireProjectDir(ctx)
+          runPanelTask(call('workflowStart', [projectDir, '']).then(() => notify('工作流已启动')))
+        } catch (error) {
+          notifyError(error)
+        }
+      },
+      approveGate: (step: string) => {
+        try {
+          const projectDir = requireProjectDir(ctx)
+          runPanelTask(call('workflowApprove', [projectDir, step, 'approve', '']).then(() => notify('已记录：确认继续')))
+        } catch (error) {
+          notifyError(error)
+        }
+      },
+      reviseGate: (step: string) => {
+        try {
+          const projectDir = requireProjectDir(ctx)
+          void (async () => {
+            const values = await askForm('提交修改意见', [{ name: 'comment', label: '要改什么', kind: 'area', required: true, hint: '会记进 .mma/workflow.json，该步骤继续停在等你拍板' }], '记录意见')
+            if (values === null) return
+            runPanelTask(call('workflowApprove', [projectDir, step, 'revise', fieldText(values, 'comment')]).then(() => notify('已记录修改意见')))
+          })()
+        } catch (error) {
+          notifyError(error)
+        }
+      },
+      /** 一键 ensemble 审稿：N 路独立评审 → Area Chair 元审 → 数值维度取均值 → 反思精炼。 */
+      startReview: () => {
+        try {
+          const projectDir = requireProjectDir(ctx)
+          void (async () => {
+            const status = await call<{ rounds: Array<{ round: number; executor?: string }> }>('reviewStatus', [projectDir])
+            const round = status.rounds.reduce((max, item) => Math.max(max, item.round), 0) + 1
+            const lastExecutor = [...status.rounds].reverse().find((item) => typeof item.executor === 'string' && item.executor.length > 0)?.executor ?? 'deepseek-chat'
+            const values = await askForm(`发起第 ${round} 轮审稿`, [
+              { name: 'executor', label: '执行者模型', initial: lastExecutor, required: true, hint: '写论文/跑实验的那一路；评审者用宿主当前模型，两者必须不同' },
+              {
+                name: 'ensemble',
+                label: '审稿路数',
+                kind: 'select',
+                initial: String(settings.reviewEnsemble),
+                options: [
+                  { value: '1', label: '1 路（单审，省 token）' },
+                  { value: '3', label: '3 路 + 元审（推荐）' },
+                  { value: '5', label: '5 路 + 元审（最稳）' },
+                ],
+              },
+            ], '开始审稿')
+            if (values === null) return
+            const reviewers = Number(values.ensemble)
+            notifyBusy(`正在跑 ${values.ensemble} 路审稿（含元审与反思）…`)
+            runPanelTask(call<{ passed: boolean; round: { score: number } }>('reviewRun', [projectDir, round, values.executor.trim(), Number.isFinite(reviewers) ? reviewers : 0]).then((result) => {
+              notify(`第 ${round} 轮审稿完成：${result.round.score} 分（达标线 ${settings.passScore}）${result.passed ? '，已达标' : '，未达标'}`)
+            }))
+          })()
+        } catch (error) {
+          notifyError(error)
+        }
+      },
+      makeFixTasks: () => {
+        try {
+          const projectDir = requireProjectDir(ctx)
+          notifyBusy('正在把审稿意见转成修改清单…')
+          runPanelTask(call<{ tasks: unknown[]; file: string }>('reviewFixTasks', [projectDir, {}]).then((result) => {
+            notify(`已生成 ${result.tasks.length} 条修改任务：${result.file}`)
+          }))
+        } catch (error) {
+          notifyError(error)
+        }
+      },
+      generateIdeas: () => {
+        try {
+          const projectDir = requireProjectDir(ctx)
+          void (async () => {
+            const values = await askForm('生成研究想法', [
+              { name: 'direction', label: '本轮研究方向（可留空）', kind: 'area', placeholder: '在不增加标注成本的前提下提升小样本泛化' },
+              { name: 'count', label: '生成数量', kind: 'number', initial: String(settings.ideaCount), hint: `上限 20；每个想法都会做多轮反思` },
+              { name: 'reflections', label: '每个想法的反思轮数', kind: 'number', initial: String(settings.ideaReflections) },
+            ], '开始生成')
+            if (values === null) return
+            const count = Number(values.count)
+            const reflections = Number(values.reflections)
+            notifyBusy(`正在生成 ${values.count} 个想法（逐个多轮反思，会比较慢）…`)
+            runPanelTask(
+              call<{ added: number; report: string; skipped: string[] }>('generateIdeas', [
+                projectDir,
+                { direction: fieldText(values, 'direction'), ...(Number.isFinite(count) ? { count } : {}), ...(Number.isFinite(reflections) ? { reflections } : {}) },
+              ]).then((result) => notify(`新增 ${result.added} 个想法，报告已写入 ${result.report}${result.skipped.length > 0 ? `；${result.skipped.length} 个未成功` : ''}`)),
+            )
+          })()
+        } catch (error) {
+          notifyError(error)
+        }
+      },
+      refineIdea: (name: string) => {
+        try {
+          const projectDir = requireProjectDir(ctx)
+          void (async () => {
+            const values = await askForm(`精炼想法 ${name}`, [{ name: 'instruction', label: '改进要求（可留空）', kind: 'area', placeholder: '换成不需要额外标注数据的做法，并收紧可行性评分' }], '精炼')
+            if (values === null) return
+            notifyBusy(`正在精炼 ${name}…`)
+            runPanelTask(call('refineIdea', [projectDir, { name, ...(fieldText(values, 'instruction').length > 0 ? { instruction: fieldText(values, 'instruction') } : {}) }]).then(() => notify('已精炼')))
+          })()
+        } catch (error) {
+          notifyError(error)
+        }
+      },
+      removeIdea: (name: string) => {
+        try {
+          const projectDir = requireProjectDir(ctx)
+          void (async () => {
+            const values = await askForm(`删除想法 ${name}`, [{ name: 'confirm', label: '输入想法名以确认删除', required: true, hint: '只删档案里的这一条，报告会被重渲染' }], '删除')
+            if (values === null || fieldText(values, 'confirm') !== name) return
+            runPanelTask(call('removeIdea', [projectDir, name]).then(() => notify(`已删除 ${name}`)))
+          })()
+        } catch (error) {
+          notifyError(error)
+        }
+      },
+      checkNovelty: (name: string) => {
+        try {
+          const projectDir = requireProjectDir(ctx)
+          void (async () => {
+            const values = await askForm(`新颖性验证：${name}`, [
+              {
+                name: 'engine',
+                label: '检索引擎',
+                kind: 'select',
+                initial: settings.literatureEngine,
+                options: [
+                  { value: 'semanticscholar', label: 'Semantic Scholar' },
+                  { value: 'openalex', label: 'OpenAlex' },
+                ],
+              },
+              { name: 'rounds', label: '最多检索几轮', kind: 'number', initial: String(settings.noveltyRounds), hint: '用尽仍未下结论时按「不新颖」处理' },
+            ], '开始验证')
+            if (values === null) return
+            const rounds = Number(values.rounds)
+            notifyBusy('正在多轮检索并判定新颖性…')
+            runPanelTask(
+              call<{ verdict: { novel: boolean; evidence: string[] }; report: string }>('checkNovelty', [
+                projectDir,
+                { name, engine: values.engine, ...(Number.isFinite(rounds) ? { rounds } : {}) },
+              ]).then((result) => notify(`判定：${result.verdict.novel ? '新颖' : '与已有工作重叠'}；命中 ${result.verdict.evidence.length} 篇，报告在 ${result.report}`)),
+            )
+          })()
+        } catch (error) {
+          notifyError(error)
+        }
+      },
+      planExperiments: () => {
+        try {
+          const projectDir = requireProjectDir(ctx)
+          void (async () => {
+            const values = await askForm('规划实验闭环', [
+              { name: 'script', label: '主实验脚本', placeholder: 'code/experiment.py', hint: '留空则按目录内容自动挑一个最像的' },
+              { name: 'idea', label: '绑定想法名（可留空）', placeholder: 'layer_wise_lr' },
+            ], '生成计划')
+            if (values === null) return
+            const input: Record<string, unknown> = {}
+            if (fieldText(values, 'script').length > 0) input.script = fieldText(values, 'script')
+            if (fieldText(values, 'idea').length > 0) input.idea = fieldText(values, 'idea')
+            notifyBusy('正在让模型规划实验清单…')
+            runPanelTask(call<{ plan: string[] }>('planExperiments', [projectDir, input]).then((result) => notify(`已规划 ${result.plan.length} 次运行`)))
+          })()
+        } catch (error) {
+          notifyError(error)
+        }
+      },
+      /** 把想法绑进实验档案，后续每轮改码都以它为靶子。 */
+      bindIdea: (name: string) => {
+        try {
+          const projectDir = requireProjectDir(ctx)
+          runPanelTask(call('bindExperiment', [projectDir, { idea: name }]).then(() => notify(`实验已绑定想法 ${name}，切到「实验」页开跑`)))
+        } catch (error) {
+          notifyError(error)
+        }
+      },
+      /** 一键推进一步：模型改脚本 → 沙箱执行 → 收结果登记 → 写报告。 */
+      stepExperiment: (input?: { note?: string; skipCodeChange?: boolean; force?: boolean }) => {
+        try {
+          const projectDir = requireProjectDir(ctx)
+          void (async () => {
+            let payload: Record<string, unknown> = { ...(input ?? {}) }
+            if (input === undefined) {
+              const values = await askForm(
+                '跑下一步实验',
+                [
+                  { name: 'note', label: '本轮额外要求（可留空）', kind: 'area', placeholder: '只扫学习率，别动 batch size' },
+                  {
+                    name: 'mode',
+                    label: '本轮做什么',
+                    kind: 'select',
+                    initial: 'change-and-run',
+                    options: [
+                      { value: 'change-and-run', label: '改脚本并运行（推荐）' },
+                      { value: 'run-only', label: '不改脚本，直接再跑一次' },
+                    ],
+                  },
+                ],
+                '开始',
+              )
+              if (values === null) return
+              payload = { ...(fieldText(values, 'note').length > 0 ? { note: fieldText(values, 'note') } : {}), skipCodeChange: values.mode === 'run-only' }
+            }
+            notifyBusy('正在推进实验（改码 → 运行 → 收结果）…')
+            runPanelTask(
+              call<{ note: string; completed: boolean; report: string }>('stepExperiment', [projectDir, payload]).then((result) => {
+                notify(`${result.note}${result.completed ? '；闭环已结束，报告在 ' + result.report : ''}`)
+              }),
+            )
+          })()
+        } catch (error) {
+          notifyError(error)
+        }
+      },
+      experimentNotes: () => {
+        try {
+          const projectDir = requireProjectDir(ctx)
+          notifyBusy('正在把运行记录整理成论文素材…')
+          runPanelTask(call<{ report: string }>('experimentNotes', [projectDir]).then((result) => notify(`素材已写入 ${result.report}`)))
+        } catch (error) {
+          notifyError(error)
+        }
+      },
+      reopenExperiment: () => {
+        try {
+          const projectDir = requireProjectDir(ctx)
+          runPanelTask(call('reopenExperiment', [projectDir]).then(() => notify('已重新开启实验闭环')))
+        } catch (error) {
+          notifyError(error)
+        }
+      },
+      replanFigure: (path: string) => {
+        try {
+          const projectDir = requireProjectDir(ctx)
+          void (async () => {
+            const values = await askForm('重绘图表', [
+              { name: 'instruction', label: '重绘要求', kind: 'area', required: true, initial: '保留数据含义，改为更清晰的学术图表', hint: '图表类型、配色、坐标轴、图例等' },
+              { name: 'path', label: '目标图片', initial: path, required: true },
+            ], '开始重绘')
+            if (values === null) return
+            notifyBusy('正在调用宿主当前模型重绘图表…')
+            runPanelTask(call('figureReplan', [projectDir, fieldText(values, 'path'), fieldText(values, 'instruction')]).then(() => notify(`图表已重绘：${fieldText(values, 'path')}`)))
+          })()
+        } catch (error) {
+          notifyError(error)
+        }
+      },
+    }
+
+    return api
+  }
+
+  /** inject 面每绑定只求值一次；这份缓存兜住重复求值。 */
+  const apiCache = new Map<string, PanelApi>()
+  const apiFor = (boundSessionId: string | undefined): PanelApi => {
+    const key = boundSessionId ?? ''
+    const cached = apiCache.get(key)
+    if (cached !== undefined) return cached
+    const built = createApi(boundSessionId)
+    apiCache.set(key, built)
+    return built
   }
 
   const disposers: Array<() => unknown> = []
-  disposers.push(ctx.slots.inject('main', () =>
-    ctx.slots.register({ name: 'main', key: PANEL_ID, inject: () => ({ api }) }, MathModelPanel as React.ComponentType<unknown>),
-  ) as unknown as () => unknown)
-  disposers.push(ctx.slots.inject('sidebar.panellist', () =>
-    ctx.slots.register({ name: 'sidebar.panellist', id: PANEL_ID, order: PANEL_ORDER, label: '数模论文' }, PanelIcon as React.ComponentType<unknown>),
-  ) as unknown as () => unknown)
+  const keep = (dispose: unknown): void => {
+    if (typeof dispose === 'function') disposers.push(dispose as () => unknown)
+  }
+  /**
+   * 右侧栏 tab 注册：两段都走官方公开路径（与 dsh-client-ui-sidebar-browser 同一套）。
+   * 类型必须在「声明」阶段就绪，正文槽由 ui-sidebar-right 的 rightbar.session 条目声明，
+   * 早于本插件 apply —— 两处都用 inject 等声明，而不是裸 register（裸注册会在槽
+   * 尚未声明时抛错，宿主把整个客户端插件判失败）。
+   */
+  if (outer.sidebarRightTabs !== undefined) {
+    keep(outer.sidebarRightTabs.register({
+      id: TAB_ID,
+      kind: TAB_ID,
+      // 页类型：没有资源地址，按 kind 打开，所以 title 收地址但不读它。
+      title: () => '数模论文',
+      priority: 'extension',
+      guide: [{
+        id: TAB_ID,
+        order: GUIDE_ORDER,
+        title: () => '数模论文',
+        description: () => '流程、数值、文献与实验闭环',
+        icon: PanelIcon,
+      }],
+    }))
+    // 正文是会话作用域：inject 收到宿主派发的 sessionId，取该会话的 api。
+    keep(outer.slots.inject('sidebar.right.pane.tab', () =>
+      outer.slots.register({
+        name: 'sidebar.right.pane.tab',
+        key: TAB_ID,
+        inject: (sessionId?: string) => ({ api: apiFor(sessionId) }),
+      }, MathModelPanel as React.ComponentType<unknown>),
+    ))
+  } else {
+    console.warn('mathmodel: 宿主没有 sidebarRightTabs 服务（dsh < 0.2.2 或右栏被禁用），数模论文面板不会出现')
+  }
+  /**
+   * 打开面板：侧栏底部按钮与外部调用共用这一个动作。
+   * openTab 会展开右栏并聚焦已有 tab（页 tab 在同一分栏内去重），所以重复点只是回到它。
+   */
+  const openPanel = (): void => {
+    try {
+      outer.sidebarRight?.openTab(TAB_ID)
+    } catch (error) {
+      // 没有会话就没有右栏：这一下什么都不做，不要抛到宿主事件里。
+      console.warn('mathmodel: 打开数模论文面板失败（通常是没有选中会话）', error)
+    }
+  }
+
+  // 侧栏底部入口：右栏收起来、引导页被替换时仍有进得去的门（与 chat-import 同款席位）。
+  keep(outer.slots.inject('sidebar.footer.action', () =>
+    outer.slots.register({ name: 'sidebar.footer.action', id: TAB_ID, order: FOOTER_ORDER, label: '数模论文' }, () => {
+      const footerIcon = React.createElement(PanelIcon)
+      return React.createElement('button', {
+        type: 'button',
+        title: '数模论文',
+        'aria-label': '数模论文',
+        onClick: () => openPanel(),
+        style: {
+          display: 'flex', alignItems: 'center', justifyContent: 'center',
+          width: 36, height: 36, padding: 0, margin: '4px 2px',
+          border: 0, borderRadius: 12, background: 'transparent',
+          color: 'inherit', cursor: 'pointer', flex: '0 0 auto',
+        },
+      }, footerIcon)
+    }),
+  ))
 
   return async () => {
     for (const dispose of disposers.reverse()) await dispose()

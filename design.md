@@ -49,9 +49,11 @@
 ## 3. 架构
 
 ```
-浏览器半侧（桌面面板）
+浏览器半侧（右侧栏 tab）
   client/remote.ts（descriptor + 调用封装） / client/panel.tsx
-    │ slots 注册：main(keyed, key='mathmodel') + sidebar.panellist(id='mathmodel')
+    │ 两段注册：ctx.sidebarRightTabs.register({id:'mathmodel', kind:'mathmodel', guide})
+    │           + slots 注册 sidebar.right.pane.tab(key='mathmodel')（会话作用域）
+    │ 侧栏入口：sidebar.footer.action → ctx.sidebarRight.openTab('mathmodel')
     │ remote.workspaceFiles：只读预览
     │ remote.mathmodel.$mount：owner-only 直连
     ▼
@@ -668,6 +670,9 @@ dsh --profile __PROFILE__
 | G2 构建新鲜度（0.7.0） | 通过 | `pnpm run check:built` 重新构建后比对 git：`dist/` 与 `lib/client.js` 无差异才算过；测试里另断言 `scripts` 无 `prepare`/`postinstall`、`.gitignore` 不再忽略产物目录 |
 | G6 冷装（0.7.0） | 未跑（预期不再需要授权） | 产物已入库且 `prepare` 移除，理论上 `dsh plugin add github:...#v0.7.0` 不再触发 `ERR_PNPM_GIT_DEP_PREPARE_NOT_ALLOWED`。真装未验证 |
 | 0.7.0 桌面验收 | **未做** | 面板「研究」「实验」两个新视图、表单弹窗（`mathmodel:form` 事件总线）、ensemble 审稿产生的 `opinions`/`dimensions`、实验脚本在宿主 `shell` 下的真实执行与超时——全部只有代码级与契约级验证，没在真实 dsh 桌面应用里点过。**验收前不要当成可用** |
+| G2 六轮（0.8.0） | 通过 | `pnpm test` 134 用例全绿（133 → 134）：新增一条「桩 ctx 物化 bundle 并真跑 apply」的注册级用例——tab 类型 id/kind/引导页胶囊、正文槽 keyed 派发与按会话注入（`explorer.session()` 返回宿主派发的会话）、侧栏按钮点击即 `openTab('mathmodel')`，并断言 `main` / `sidebar.panellist` 不再注册；`node --check lib/client.js` 与三套 tsconfig 均通过 |
+| 0.8.0 注册实测 | 通过 | 把 0.8.0 的 `dist/` 与 `lib/client.js` 落进 desktop profile 的 `node_modules/dsh-mathmodel`（GitHub 依赖声明不动），运行中的客户端随即出现两个占用者：`sidebar.right.pane.tab` 的 `key=mathmodel`、`sidebar.footer.action` 的 `id=mathmodel, order=30`，均 `active: true`（`cordis_inspect_query` 读到）。正文槽在有类型注册之后才注册，所以这两条同时成立也证明 `ctx.sidebarRightTabs.register` 没抛错 |
+| 0.8.0 交互验收 | **未做** | 本机内置浏览器没有可用 CDP 载体（`dsh-builtin-browser` 报 no controllable DSH sidebar），无法对着真实右栏点一遍。需人工验收：引导页胶囊、侧栏按钮、拖宽拖窄切档、浮窗与全屏、表单弹层是否被裁 |
 
 未做：模型在对话里主动调用工具。测试 profile 没有模型密钥，改为用探针在宿主里直接调用工具，走的是与 agent 循环相同的 `ToolsService.execute`。
 
@@ -694,7 +699,29 @@ dsh --profile __PROFILE__
 
 ## 13. 版本变更记录
 
-### 0.7.0（当前）
+### 0.8.0（当前）
+
+**新增能力**：面板从「左侧栏入口 + 占满主列」改成**右侧栏 tab**（用户要求「改成右侧栏入口」）。
+
+| 变更 | 内容 |
+|---|---|
+| 入口 | 去掉 `main`(keyed) 与 `sidebar.panellist`；改为右侧栏两段注册：`ctx.sidebarRightTabs.register({ id:'mathmodel', kind:'mathmodel', priority:'extension', title, guide })` + `slots.register({ name:'sidebar.right.pane.tab', key:'mathmodel', inject })`；数据面一行不改 |
+| 打开入口 | 三个：右栏引导页胶囊（`guide[0].order = 30`）、侧栏底部按钮（`sidebar.footer.action`，`order = 30`，点击走 `ctx.sidebarRight.openTab('mathmodel')`）、外部调用 `openTab` |
+| 会话绑定 | 正文是会话作用域：`inject(sessionId)` 拿到宿主派发的会话，`createApi(sessionId)` 每个会话一份，`sessionIdOf()` 优先用它——不再靠 `retainedBy.mainView` 猜主列会话（右侧栏里主列常被别的面板占着） |
+| 依赖声明 | 客户端 `inject` 增加 `sidebarRightTabs` / `sidebarRight`；`dsh.client.inject` 增加 `@deepseek-ai/dsh-client-ui-sidebar-right`（模块图保证官方右栏 factory 先到，与 `sidebar-browser` 同款边） |
+| 布局自适应 | `useWidth()` 用 `ResizeObserver` 量容器：≥520px 文件树与预览并排，窄了切成「列表 / 预览」二选一并在预览顶部给 `‹ 文件列表`；头部由单行改两行（标题+阶段条 / 等分视图切换条） |
+| 弹层 | 表单与图表大图从 `position: fixed` 改 `absolute`（根节点建定位上下文）：右栏窄、且停靠面板祖先带 `transform`，`fixed` 会相对面板或被 `overflow: clip` 裁掉 |
+| 版本 | 0.7.0 → 0.8.0 |
+
+**关键取舍**：
+
+- **不再有左侧栏入口**。主列面板与右栏 tab 二选一会出现两份状态（同一会话开两个面板，事件总线互相串），所以直接删掉 `main` / `sidebar.panellist`，测试里也断言它们不再出现。
+- **右栏是硬依赖**。`inject` 声明 `sidebarRightTabs`，宿主没有右栏时客户端半侧不激活（工具侧不受影响）；面板无处安放就不该假装能用。
+- **事件总线仍是 window 级**。`mathmodel:changed/notice/form` 由所有已挂载面板实例共同监听：同一会话开两个分栏时弹窗会在两处出现（提交只会结算一次）。已知限制，未改成 per-instance 通道。
+
+**验证**：134 用例全绿；`check:built` 一致；桌面端未点验（见第 11 节）。
+
+### 0.7.0
 
 **新增能力**：参照 `SakanaAI/AI-Scientist` 把科研主线做成面板可直接操作的四段闭环，并解决「装完不能直接用」与「初始化靠问 AI」两个结构性摩擦（详见第 10 节对照表）。
 
