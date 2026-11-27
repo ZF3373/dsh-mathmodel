@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
-import { listRetainPdfLibrary, readRetainPdfFile, readRetainPdfParagraphs, resolveRetainPdfFile } from '../src/retainpdf.js'
+import { listRetainPdfLibrary, readRetainPdfFile, resolveRetainPdfFile } from '../src/retainpdf.js'
 
 /** 造一个最小的 RetainPDF 数据目录：<root>/jobs/<job>/rendered/<name>-translated.pdf。 */
 async function makeVault(): Promise<{ root: string; home: string; cleanup: () => Promise<void> }> {
@@ -170,9 +170,7 @@ test('没有数据目录时读文件报 RETAINPDF_NOT_FOUND', async () => {
     await rm(root, { recursive: true, force: true })
   }
 })
-// ── 段落级双语对照 ──────────────────────────────────────────────────────────
-
-/** 给一个作业写逐页译文 JSON；blocks 就是 RetainPDF 的 block 数组。 */
+/** 给一个作业写逐页译文 JSON；只用于验证书名与页数，不渲染内容。 */
 async function writePage(
   vault: { root: string },
   jobId: string,
@@ -188,124 +186,6 @@ async function writePage(
 function block(input: Record<string, unknown>): Record<string, unknown> {
   return { source_text: '', translated_text: '', block_type: 'text', layout_role: 'paragraph', ...input }
 }
-
-test('readRetainPdfParagraphs：逐页读出双语块，按 reading_order 排序', async () => {
-  const vault = await makeVault()
-  const jobId = '20260101000000-aaaaaa'
-  try {
-    await writePage(vault, jobId, 1, [
-      block({ reading_order: 2, source_text: 'second', translated_text: '第二' }),
-      block({ reading_order: 1, source_text: 'first', translated_text: '第一', layout_role: 'title', block_class: 'title' }),
-    ])
-    await writePage(vault, jobId, 2, [block({ reading_order: 1, source_text: 'third', translated_text: '第三' })])
-
-    const path = join(vault.root, 'jobs', jobId, 'rendered', 'paper one-translated.pdf')
-    const doc = await readRetainPdfParagraphs({ dataDir: vault.root, home: vault.home, defaults: [] }, path)
-    assert.equal(doc.jobId, jobId)
-    assert.deepEqual(doc.pages.map((page) => page.page), [1, 2], '页码就是文件名里的序号')
-    assert.deepEqual(
-      doc.pages[0]?.blocks.map((item) => item.translated),
-      ['第一', '第二'],
-      'reading_order 小的排前面，否则标题会跑到正文后面',
-    )
-    assert.equal(doc.pages[0]?.blocks[0]?.role, 'title')
-    assert.equal(doc.blockCount, 3)
-    assert.equal(doc.truncated, false)
-  } finally {
-    await vault.cleanup()
-  }
-})
-
-test('readRetainPdfParagraphs：页码按数字排，page-10 不能排到 page-2 前面', async () => {
-  const vault = await makeVault()
-  const jobId = '20260101000000-aaaaaa'
-  try {
-    // 故意先写第 10 页，readdir 顺序不可靠
-    await writePage(vault, jobId, 10, [block({ source_text: 'ten', translated_text: '第十' })])
-    await writePage(vault, jobId, 2, [block({ source_text: 'two', translated_text: '第二' })])
-
-    const path = join(vault.root, 'jobs', jobId, 'rendered', 'paper one-translated.pdf')
-    const doc = await readRetainPdfParagraphs({ dataDir: vault.root, home: vault.home, defaults: [] }, path)
-    assert.deepEqual(doc.pages.map((page) => page.page), [2, 10])
-  } finally {
-    await vault.cleanup()
-  }
-})
-
-test('readRetainPdfParagraphs：公式块标 kept 而且只显示一份', async () => {
-  const vault = await makeVault()
-  const jobId = '20260101000000-aaaaaa'
-  try {
-    await writePage(vault, jobId, 1, [
-      block({ source_text: '$$v=w v$$', translated_text: '', block_type: 'formula', layout_role: 'unknown' }),
-      block({ source_text: 'kept as is', translated_text: 'keep me', final_status: 'kept_origin' }),
-      block({ source_text: 'normal', translated_text: '正常' }),
-    ])
-    const path = join(vault.root, 'jobs', jobId, 'rendered', 'paper one-translated.pdf')
-    const doc = await readRetainPdfParagraphs({ dataDir: vault.root, home: vault.home, defaults: [] }, path)
-    const blocks = doc.pages[0]?.blocks ?? []
-    assert.equal(blocks[0]?.role, 'formula')
-    assert.equal(blocks[0]?.kept, true, '没有译文=本来就不翻译，面板只显示原文')
-    assert.equal(blocks[1]?.kept, true, 'kept_origin 同样只显示一份')
-    assert.equal(blocks[2]?.kept, false)
-  } finally {
-    await vault.cleanup()
-  }
-})
-
-test('readRetainPdfParagraphs：空块与坏 JSON 被跳过，不让整本书打不开', async () => {
-  const vault = await makeVault()
-  const jobId = '20260101000000-aaaaaa'
-  try {
-    await writePage(vault, jobId, 1, [
-      block({ source_text: '   ', translated_text: '  ' }),
-      block({ source_text: 'kept', translated_text: '留下' }),
-    ])
-    // 第 2 页文件坏掉
-    const dir = join(vault.root, 'jobs', jobId, 'translated')
-    await writeFile(join(dir, 'page-002-deepseek.json'), '{ not json')
-    await writePage(vault, jobId, 3, [block({ source_text: 'three', translated_text: '第三' })])
-
-    const path = join(vault.root, 'jobs', jobId, 'rendered', 'paper one-translated.pdf')
-    const doc = await readRetainPdfParagraphs({ dataDir: vault.root, home: vault.home, defaults: [] }, path)
-    assert.deepEqual(doc.pages.map((page) => page.page), [1, 3], '坏掉的那页跳过，其他页照常')
-    assert.equal(doc.blockCount, 2)
-  } finally {
-    await vault.cleanup()
-  }
-})
-
-test('readRetainPdfParagraphs：没有逐页译文时报 RETAINPDF_NO_BLOCKS', async () => {
-  const vault = await makeVault()
-  try {
-    const path = join(vault.root, 'jobs', '20260101000001-bbbbbb', 'rendered', 'paper two-translated.pdf')
-    await assert.rejects(
-      () => readRetainPdfParagraphs({ dataDir: vault.root, home: vault.home, defaults: [] }, path),
-      (error: unknown) => {
-        const failure = error as { details?: { code?: string } }
-        assert.equal(failure.details?.code, 'RETAINPDF_NO_BLOCKS')
-        return true
-      },
-    )
-  } finally {
-    await vault.cleanup()
-  }
-})
-
-test('readRetainPdfParagraphs：路径白名单同样生效，越界读不到 JSON', async () => {
-  const vault = await makeVault()
-  const jobId = '20260101000000-aaaaaa'
-  try {
-    await writePage(vault, jobId, 1, [block({ source_text: 'a', translated_text: '甲' })])
-    const outside = join(vault.root, 'jobs', jobId, 'translated', 'page-001-deepseek.json')
-    await assert.rejects(
-      () => readRetainPdfParagraphs({ dataDir: vault.root, home: vault.home, defaults: [] }, outside),
-      '传 JSON 自己的路径也要被白名单挡住（只收 PDF）',
-    )
-  } finally {
-    await vault.cleanup()
-  }
-})
 
 test('listRetainPdfLibrary：pageCount 数出逐页译文份数，文件名弱时用标题块当书名', async () => {
   const vault = await makeVault()

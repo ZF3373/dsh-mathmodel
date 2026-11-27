@@ -1559,12 +1559,12 @@ function FileView({ api, path, onAskAi, onPathChanged }: { api: ExplorerApi; pat
 /**
  * 容器宽度：右栏可宽可窄、还能拖成浮窗，布局按实测宽度分档而不是按窗口。
  *
- * attach 是「ref 现在挂在哪个元素上」的标记。条件渲染时 ref 会先挂 A 再挂 B，
- * 而 ref.current 的变化不会触发渲染，effect 若只依赖 [] 就永远绑在第一个元素上
- * （译文页踩过：列表态挂上 ref、进阅读态换成另一个根，结果宽度恒为 0，两列对照
- * 永远不生效）。调用方把「当前处于哪一支」传进来，换支时重新量一次。
+ * 注意：这个 effect 只在挂载时绑一次 ResizeObserver，靠的是 ref 在挂载那一刻
+ * 已经指向真实元素。如果哪天要在「ref 会换到另一个根元素」的场景用它（比如
+ * 同一个组件里切换两个不同的根），光靠 [] 不够——ref.current 变化不会触发渲染，
+ * 观察器会留在第一个元素上，宽度从此不再更新。
  */
-function useWidth<T extends HTMLElement>(attach: unknown = true): [React.RefObject<T>, number] {
+function useWidth<T extends HTMLElement>(): [React.RefObject<T>, number] {
   const ref = React.useRef<T>(null)
   const [width, setWidth] = React.useState(0)
   React.useEffect(() => {
@@ -1579,7 +1579,7 @@ function useWidth<T extends HTMLElement>(attach: unknown = true): [React.RefObje
     const observer = new ResizeObserver(update)
     observer.observe(element)
     return () => observer.disconnect()
-  }, [attach])
+  }, [])
   return [ref, width]
 }
 
@@ -2762,7 +2762,7 @@ type RetainPage = {
   bytes: number
   modifiedAt: string
   hasMarkdown: boolean
-  /** 逐页译文 JSON 的页数；0 表示这本书只能看 PDF，没有段落对照。 */
+  /** 逐页译文 JSON 的份数，约等于页数，只用于列表里显示规模。 */
   pageCount: number
 }
 
@@ -2771,50 +2771,16 @@ type RetainLibrary =
   /** 找不到数据目录：把找过的位置带出来，省得用户猜。 */
   | { kind: 'not-found'; searched: string[] }
 
-export type RetainBlockRole = 'title' | 'heading' | 'paragraph' | 'caption' | 'formula' | 'footnote' | 'other'
-
-export type RetainBlock = {
-  role: RetainBlockRole
-  /** 英文原文；公式块里是 LaTeX。 */
-  source: string
-  translated: string
-  /** 这一块本来就不翻译（公式、编号），只有 source。 */
-  kept: boolean
-}
-
-type RetainParagraphs = {
-  jobId: string
-  title: string
-  pages: Array<{ page: number; blocks: RetainBlock[] }>
-  blockCount: number
-  truncated: boolean
-}
-
 type RetainApi = {
   load: (signal?: AbortSignal) => Promise<RetainLibrary>
   /** 读一份 PDF 的字节（base64 走线），面板自己 blob 化后内嵌渲染。 */
   read: (path: string, signal?: AbortSignal) => Promise<Uint8Array | null>
-  /** 段落级双语对照；这本书没有逐页译文 JSON 时抛错。 */
-  paragraphs: (path: string, signal?: AbortSignal) => Promise<RetainParagraphs>
 }
 
-/** 阅读态的三个视图，对应 RetainPDF 自己那三颗胶囊。 */
-export type RetainMode = 'bilingual' | 'translated' | 'source'
+/** 阅读态看哪一份：译文成品，还是英文原版。 */
+type RetainSide = 'translated' | 'source'
 
-export const RETAIN_MODE_LABEL: Record<RetainMode, string> = { bilingual: '对照', translated: '译文', source: '原文' }
-
-/**
- * 两列对照的最低容器宽度。
- *
- * 每列至少要放得下 ~230px 正文再留间隙，低于这个就退回单列——右栏多数时候只有
- * 几百像素，硬分两列会把中英都挤成一条细缝，比单列更难读。
- * 文件页那边的并排阈值是 520（树可以很窄、预览要宽），两者用途不同，别混用。
- */
-export const RETAIN_TWO_COLUMN_MIN = 620
-
-export function retainTwoColumn(width: number): boolean {
-  return width >= RETAIN_TWO_COLUMN_MIN
-}
+const RETAIN_SIDE_LABEL: Record<RetainSide, string> = { translated: '译文', source: '原文' }
 
 /** base64 → 字节。btoa/atob 在二进制上有坑，用 Uint8Array 手动解码。 */
 function decodeBase64(input: string): Uint8Array {
@@ -2861,175 +2827,26 @@ type PanelApi = {
 }
 
 /**
- * 译文页：列出 RetainPDF 里所有已翻译的书，点开后在面板里读。
+ * 译文页：列出 RetainPDF 里所有已翻译的书，点开在面板内直接看译文 PDF。
  *
- * 数据面全部是盘上的产物，所以这个页在 RetainPDF 没运行时照样能用：
- *   rendered/*-translated.pdf    译文 PDF（排版成品）
- *   source/*.pdf                 原文 PDF
- *   translated/page-NNN-*.json   逐段双语（每段同时带原文与译文）
+ * 数据面全是盘上的产物，所以这个页在 RetainPDF 没运行时照样能用：
+ *   rendered/*-translated.pdf    译文（排版成品，公式与图表都在里面）
+ *   source/*.pdf                 原文
+ *   translated/page-NNN-*.json   逐页译文，只用来取书名（见宿主 titleFromFirstPage）
  *
- * 阅读态给三个视图，对应 RetainPDF 自己那三颗胶囊：
- *   对照 —— 段落级双语，从 page JSON 渲染。这是右栏里最好用的一种：
- *           中英按段对齐、可选中、能调字号，还不用同时装两个 PDF 阅读器；
- *   译文 —— 直接把译文 PDF 嵌进来（看排版、图表、公式最终长什么样）；
- *   原文 —— 同上，看英文原版。
+ * 为什么只嵌 PDF、不做段落级文字对照：RetainPDF 的公式块在 page JSON 里是 LaTeX
+ * 源码（$$ v_{ij}(t+1)=\omega v_{ij}(t) $$），没有数学排版引擎时铺出来就是一堆
+ * 反斜杠和大括号，比不看还糟。PDF 里公式是排好版的，图表也在——所以直接给它。
  */
-
-/** 字号档位：右栏宽窄差别大，三档比滑块省事，也记得住。 */
-const RETAIN_FONT_KEY = 'dsh-mathmodel:retain-font-scale'
-type FontScale = 's' | 'm' | 'l'
-export const RETAIN_FONT_FACTOR: Record<FontScale, number> = { s: 0.88, m: 1, l: 1.16 }
-const RETAIN_FONT_LABEL: Record<FontScale, string> = { s: '小', m: '中', l: '大' }
-
-function readFontScale(): FontScale {
-  try {
-    const raw = window.localStorage.getItem(RETAIN_FONT_KEY)
-    return raw === 's' || raw === 'm' || raw === 'l' ? raw : 'm'
-  } catch {
-    return 'm'
-  }
-}
-
-function writeFontScale(scale: FontScale): void {
-  try {
-    window.localStorage.setItem(RETAIN_FONT_KEY, scale)
-  } catch {
-    // 隐私模式下 localStorage 会抛；记不住就算了，不该影响阅读。
-  }
-}
-
-/** 段落样式：按 RetainPDF 判出的语义角色分档，而不是一律同样字号。 */
-export function retainBlockStyle(role: RetainBlockRole, factor: number): React.CSSProperties {
-  const base: React.CSSProperties = { margin: 0, lineHeight: 1.72, wordBreak: 'break-word' }
-  switch (role) {
-    case 'title':
-      return { ...base, fontSize: 16 * factor, fontWeight: 700, lineHeight: 1.5, marginTop: 4 }
-    case 'heading':
-      return { ...base, fontSize: 14 * factor, fontWeight: 650, lineHeight: 1.55, marginTop: 10 }
-    case 'caption':
-      return { ...base, fontSize: 11.5 * factor, opacity: 0.82 }
-    case 'footnote':
-      return { ...base, fontSize: 10.5 * factor, opacity: 0.7 }
-    case 'formula':
-      return {
-        ...base,
-        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-        fontSize: 11 * factor,
-        lineHeight: 1.6,
-        whiteSpace: 'pre-wrap',
-        padding: '6px 8px',
-        borderRadius: 6,
-        background: 'rgba(127,127,127,0.08)',
-        overflowX: 'auto',
-      }
-    default:
-      return { ...base, fontSize: 12.5 * factor }
-  }
-}
-
-/**
- * 一段双语。
- *
- * 宽的时候原文与译文左右两列——这才是「对照」的用处：同一段话一眼扫过去。
- * 窄的时候译文在上、原文在下（灰色小字）：右栏多数时候就是几百像素，两列会把
- * 两边都挤成一条细缝。
- *
- * 公式块 RetainPDF 判定不翻译（kept），只显示一份，不加重复的空行。
- */
-export function RetainBlockView({ block, factor, twoColumn }: { block: RetainBlock; factor: number; twoColumn: boolean }) {
-  const style = retainBlockStyle(block.role, factor)
-  const keptOnly = block.kept || block.translated.trim().length === 0
-  // 原文用同档字号但压暗；两列时贴在左列，单列时垫在译文下面。
-  const sourceStyle: React.CSSProperties = {
-    ...style,
-    opacity: 0.55,
-    fontSize: block.role === 'formula' ? undefined : `${(Number.parseFloat(String(style.fontSize ?? 12.5)) * 0.94).toFixed(1)}px`,
-  }
-  if (keptOnly) {
-    return (
-      <div style={{ margin: '6px 0' }}>
-        <div style={style}>{block.source}</div>
-      </div>
-    )
-  }
-  if (twoColumn) {
-    return (
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14, margin: '7px 0', alignItems: 'start' }}>
-        <div style={sourceStyle}>{block.source}</div>
-        <div style={style}>{block.translated}</div>
-      </div>
-    )
-  }
-  return (
-    <div style={{ margin: '7px 0' }}>
-      <div style={style}>{block.translated}</div>
-      <div style={{ ...sourceStyle, fontSize: 11 * factor, marginTop: 3, opacity: 0.45 }}>{block.source}</div>
-    </div>
-  )
-}
-
-/** 阅读态顶部那排「对照 / 译文 / 原文」胶囊。 */
-function RetainModeSwitch({
-  mode,
-  onChange,
-  canSource,
-  canBilingual,
-}: {
-  mode: RetainMode
-  onChange: (mode: RetainMode) => void
-  canSource: boolean
-  canBilingual: boolean
-}) {
-  const items: Array<{ id: RetainMode; enabled: boolean; hint: string }> = [
-    { id: 'bilingual', enabled: canBilingual, hint: canBilingual ? '段落级中英对照' : '这本书没有逐页译文，只能看 PDF' },
-    { id: 'translated', enabled: true, hint: '译文 PDF' },
-    { id: 'source', enabled: canSource, hint: canSource ? '原文 PDF' : '这次翻译没有留下原文' },
-  ]
-  return (
-    <div style={{ display: 'inline-flex', flexShrink: 0, borderRadius: 8, border: '1px solid rgba(127,127,127,0.35)', overflow: 'hidden' }}>
-      {items.map((item) => {
-        const active = mode === item.id
-        return (
-          <button
-            key={item.id}
-            type="button"
-            title={item.hint}
-            disabled={!item.enabled}
-            onClick={() => onChange(item.id)}
-            style={{
-              border: 'none',
-              padding: '3px 9px',
-              fontSize: 11,
-              cursor: item.enabled ? 'pointer' : 'default',
-              opacity: item.enabled ? 1 : 0.35,
-              background: active ? 'rgba(127,127,127,0.2)' : 'transparent',
-              color: 'inherit',
-              fontWeight: active ? 600 : 400,
-            }}
-          >
-            {RETAIN_MODE_LABEL[item.id]}
-          </button>
-        )
-      })}
-    </div>
-  )
-}
-
 export function RetainPanel({ api }: { api: RetainApi }) {
   const [library, setLibrary] = React.useState<RetainLibrary | null>(null)
   const [query, setQuery] = React.useState('')
   const [open, setOpen] = React.useState<RetainPage | null>(null)
-  const [mode, setMode] = React.useState<RetainMode>('bilingual')
-  const [scale, setScale] = React.useState<FontScale>(readFontScale)
-  const [blocks, setBlocks] = React.useState<RetainParagraphs | null>(null)
+  const [side, setSide] = React.useState<RetainSide>('translated')
   const [pdf, setPdf] = React.useState<{ url: string; name: string } | null>(null)
   const [sourcePdf, setSourcePdf] = React.useState<{ url: string; name: string } | null>(null)
   const [loading, setLoading] = React.useState(true)
   const [failed, setFailed] = React.useState<string | null>(null)
-  // attach 传「当前处于哪一支」：列表与阅读态是两个不同的根元素，ref 换目标时
-  // 要重新量一次宽，否则宽度会停在第一次挂载时的值。
-  const [boxRef, width] = useWidth<HTMLDivElement>(open === null)
-  const twoColumn = retainTwoColumn(width)
 
   const reload = React.useCallback(() => {
     setLoading(true)
@@ -3045,54 +2862,24 @@ export function RetainPanel({ api }: { api: RetainApi }) {
     reload()
   }, [reload])
 
-  // 打开一本书：重置视图，按有没有逐页译文决定默认视图。
-  const openBook = React.useCallback(
-    (page: RetainPage) => {
-      setOpen(page)
-      setBlocks(null)
-      setFailed(null)
-      setMode(page.pageCount > 0 ? 'bilingual' : 'translated')
-      setPdf((previous) => {
-        if (previous !== null) URL.revokeObjectURL(previous.url)
-        return null
-      })
-      setSourcePdf((previous) => {
-        if (previous !== null) URL.revokeObjectURL(previous.url)
-        return null
-      })
-    },
-    [],
-  )
+  /** 打开一本：清掉上一本的 blob，回到「译文」。 */
+  const openBook = React.useCallback((page: RetainPage) => {
+    setOpen(page)
+    setSide('translated')
+    setFailed(null)
+    setPdf((previous) => {
+      if (previous !== null) URL.revokeObjectURL(previous.url)
+      return null
+    })
+    setSourcePdf((previous) => {
+      if (previous !== null) URL.revokeObjectURL(previous.url)
+      return null
+    })
+  }, [])
 
-  // 逐段双语：打开就取，不等到切视图再取——本地磁盘读一次几十毫秒，
-  // 换取切视图不闪。
+  // 译文 PDF：打开就读。一本最大 10MB，读一次几十到几百毫秒，换来切视图不闪。
   React.useEffect(() => {
-    if (open === null || open.pageCount === 0) {
-      setBlocks(null)
-      return undefined
-    }
-    let alive = true
-    const controller = new AbortController()
-    api
-      .paragraphs(open.translatedPath, controller.signal)
-      .then((result) => {
-        if (alive) setBlocks(result)
-      })
-      .catch((error: unknown) => {
-        if (!alive) return
-        // 逐页 JSON 读不出来不该让整本书打不开：退回 PDF 视图。
-        setFailed(error instanceof Error ? error.message : String(error))
-        setMode('translated')
-      })
-    return () => {
-      alive = false
-      controller.abort()
-    }
-  }, [api, open])
-
-  // PDF 只在真的要看时才读：一本 10MB，切到 PDF 视图才值得传一次字节。
-  React.useEffect(() => {
-    if (open === null || mode === 'bilingual' || pdf !== null) return undefined
+    if (open === null || pdf !== null) return undefined
     let alive = true
     setLoading(true)
     api
@@ -3114,10 +2901,11 @@ export function RetainPanel({ api }: { api: RetainApi }) {
     return () => {
       alive = false
     }
-  }, [api, open, mode, pdf])
+  }, [api, open, pdf])
 
+  // 原文按需读：只在切到「原文」时才传这份字节。
   React.useEffect(() => {
-    if (open === null || mode !== 'source' || open.sourcePath === null || sourcePdf !== null) return undefined
+    if (open === null || side !== 'source' || open.sourcePath === null || sourcePdf !== null) return undefined
     let alive = true
     api
       .read(open.sourcePath)
@@ -3129,11 +2917,11 @@ export function RetainPanel({ api }: { api: RetainApi }) {
           return { url, name: `${open.title}-source.pdf` }
         })
       })
-      .catch(() => undefined)
+      .catch((error: unknown) => alive && setFailed(error instanceof Error ? error.message : String(error)))
     return () => {
       alive = false
     }
-  }, [api, open, mode, sourcePdf])
+  }, [api, open, side, sourcePdf])
 
   // blob URL 必须自己回收，否则每开一本书就漏一份 PDF。
   React.useEffect(
@@ -3162,16 +2950,10 @@ export function RetainPanel({ api }: { api: RetainApi }) {
     )
   }, [library, query])
 
-  const factor = RETAIN_FONT_FACTOR[scale]
-
   if (open !== null) {
-    const pdfBlob = mode === 'source' ? sourcePdf : pdf
-    const canBilingual = open.pageCount > 0
+    const blob = side === 'source' ? sourcePdf : pdf
     return (
-      <div
-        /* 阅读态：撑满正文区，内容区自己滚动。 */
-        style={{ display: 'flex', flexDirection: 'column', minHeight: 0, flex: 1, padding: '8px 10px 10px' }}
-      >
+      <div style={{ display: 'flex', flexDirection: 'column', minHeight: 0, flex: 1, padding: '8px 10px 10px' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8, flexShrink: 0, minWidth: 0 }}>
           <span
             onClick={() => setOpen(null)}
@@ -3185,28 +2967,39 @@ export function RetainPanel({ api }: { api: RetainApi }) {
           >
             {open.title}
           </span>
-          <RetainModeSwitch mode={mode} onChange={setMode} canSource={open.sourcePath !== null} canBilingual={canBilingual} />
-          {mode === 'bilingual' && (
-            <span
-              onClick={() => {
-                const next: FontScale = scale === 's' ? 'm' : scale === 'm' ? 'l' : 's'
-                setScale(next)
-                writeFontScale(next)
-              }}
-              title="切换字号（小 → 中 → 大）"
-              style={{ cursor: 'pointer', fontSize: 11, opacity: 0.75, whiteSpace: 'nowrap', flexShrink: 0 }}
-            >
-              A {RETAIN_FONT_LABEL[scale]}
-            </span>
+          {open.sourcePath !== null && (
+            <div style={{ display: 'inline-flex', flexShrink: 0, borderRadius: 8, border: '1px solid rgba(127,127,127,0.35)', overflow: 'hidden' }}>
+              {(['translated', 'source'] as RetainSide[]).map((item) => {
+                const active = side === item
+                return (
+                  <button
+                    key={item}
+                    type="button"
+                    onClick={() => setSide(item)}
+                    style={{
+                      border: 'none',
+                      padding: '3px 9px',
+                      fontSize: 11,
+                      cursor: 'pointer',
+                      background: active ? 'rgba(127,127,127,0.2)' : 'transparent',
+                      color: 'inherit',
+                      fontWeight: active ? 600 : 400,
+                    }}
+                  >
+                    {RETAIN_SIDE_LABEL[item]}
+                  </button>
+                )
+              })}
+            </div>
           )}
-          {pdfBlob !== null && (
+          {blob !== null && (
             <>
               <span
                 onClick={() => {
                   // 面板里是浏览器内置的 PDF 阅读器，工具栏很占地方；想整屏读就开新窗口。
                   const opened = window.open('', '_blank')
                   if (opened === null) return
-                  opened.location.href = pdfBlob.url
+                  opened.location.href = blob.url
                 }}
                 title="在新窗口打开当前 PDF"
                 style={{ cursor: 'pointer', fontSize: 11, opacity: 0.75, whiteSpace: 'nowrap', flexShrink: 0 }}
@@ -3216,8 +3009,8 @@ export function RetainPanel({ api }: { api: RetainApi }) {
               <span
                 onClick={() => {
                   const anchor = document.createElement('a')
-                  anchor.href = pdfBlob.url
-                  anchor.download = pdfBlob.name
+                  anchor.href = blob.url
+                  anchor.download = blob.name
                   anchor.click()
                 }}
                 title="下载当前 PDF"
@@ -3229,44 +3022,13 @@ export function RetainPanel({ api }: { api: RetainApi }) {
           )}
         </div>
         {failed !== null && <div style={{ ...mutedStyle, color: '#c25e5e', marginBottom: 6, flexShrink: 0 }}>{failed}</div>}
-        {mode === 'bilingual' ? (
-          blocks === null ? (
-            <div style={{ flex: 1, minHeight: 0, padding: 20, fontSize: 12.5, opacity: 0.6 }}>正在读取逐段译文…</div>
-          ) : (
-            <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', paddingRight: 4 }}>
-              <div style={{ ...mutedStyle, marginBottom: 8 }}>
-                共 {blocks.pages.length} 页 · {blocks.blockCount} 段{blocks.truncated ? ' · 已截断，只读了前面部分' : ''}
-              </div>
-              {blocks.pages.map((page) => (
-                <div key={page.page}>
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 8,
-                      margin: '14px 0 4px',
-                      fontSize: 10.5,
-                      opacity: 0.5,
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    <span>第 {page.page} 页</span>
-                    <span style={{ flex: 1, height: 1, background: 'rgba(127,127,127,0.25)' }} />
-                  </div>
-                  {page.blocks.map((block, index) => (
-                    <RetainBlockView key={`${page.page}-${index}`} block={block} factor={factor} twoColumn={twoColumn} />
-                  ))}
-                </div>
-              ))}
-            </div>
-          )
-        ) : pdfBlob === null ? (
+        {blob === null ? (
           <div style={{ flex: 1, minHeight: 0, padding: 20, fontSize: 12.5, opacity: 0.6 }}>
             {loading ? '正在读取 PDF…' : '没有可显示的 PDF'}
           </div>
         ) : (
           // minHeight 必须是 0：写死 320 会让它在浮窗/矮面板里撑出容器、把页脚顶掉。
-          <embed src={pdfBlob.url} type="application/pdf" style={{ flex: 1, minHeight: 0, borderRadius: 6 }} />
+          <embed src={blob.url} type="application/pdf" style={{ flex: 1, minHeight: 0, borderRadius: 6 }} />
         )}
       </div>
     )
@@ -3274,7 +3036,6 @@ export function RetainPanel({ api }: { api: RetainApi }) {
 
   return (
     <div
-      ref={boxRef}
       /* 撑满父级高度：这一页在 flex 容器里（见 MathModelPanel 的 body 分派），
          列表本身滚动，标题与搜索框固定在顶部。 */
       style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}
@@ -3343,7 +3104,7 @@ export function RetainPanel({ api }: { api: RetainApi }) {
                     {page.title}
                   </span>
                   <span style={{ ...mutedStyle, whiteSpace: 'nowrap' }}>
-                    {page.pageCount > 0 ? `${page.pageCount} 页` : '仅 PDF'}
+                    {page.pageCount > 0 ? `${page.pageCount} 页` : ''}
                   </span>
                 </div>
                 <div style={{ ...mutedStyle, marginTop: 2, display: 'flex', gap: 8, alignItems: 'baseline' }}>
@@ -3897,8 +3658,6 @@ export async function apply(outer: PanelContext): Promise<() => Promise<void>> {
           const result = await callRemote<{ base64: string }>(ctx.remote, 'retainPdfFile', [{ path }], signal)
           return decodeBase64(result.base64)
         },
-        paragraphs: async (path: string, signal?: AbortSignal) =>
-          callRemote<RetainParagraphs>(ctx.remote, 'retainPdfParagraphs', [{ path }], signal),
       },
       /**
        * 一次「探测 → 预填 → 确认」，取代原来的四连 window.prompt。
