@@ -28,6 +28,8 @@
  */
 import * as React from 'react'
 import { callRemote, MATHMODEL_REMOTE, type MathModelGateway } from './remote.js'
+import { PdfReader, type PdfJsLib } from './pdf-reader.js'
+import { PDFJS_LIB, PDFJS_WORKER_GZIP_BASE64 } from './pdfjs-asset.js'
 
 /** 客户端服务的最小结构面。字段名以官方客户端为准，缺一律按不可用降级。 */
 type SlotsService = {
@@ -1303,7 +1305,8 @@ function FileView({ api, path, onAskAi, onPathChanged }: { api: ExplorerApi; pat
   const [textBytes, setTextBytes] = React.useState<number | null>(null)
   const [loadingMore, setLoadingMore] = React.useState(false)
   const [imageScale, setImageScale] = React.useState(1)
-  const [binary, setBinary] = React.useState<{ url: string; truncated: boolean } | null>(null)
+  // 图片用 blob URL 直接给 <img>；PDF 交给自绘阅读器，要的是原始字节。
+  const [binary, setBinary] = React.useState<{ url: string; bytes: Uint8Array; truncated: boolean } | null>(null)
   const [failed, setFailed] = React.useState<string | null>(null)
   const [editing, setEditing] = React.useState(false)
   const [draft, setDraft] = React.useState('')
@@ -1330,7 +1333,7 @@ function FileView({ api, path, onAskAi, onPathChanged }: { api: ExplorerApi; pat
             return
           }
           const blob = new Blob([result.data as unknown as BlobPart], { type: kind === 'pdf' ? 'application/pdf' : 'image/png' })
-          setBinary({ url: URL.createObjectURL(blob), truncated: result.truncated })
+          setBinary({ url: URL.createObjectURL(blob), bytes: result.data, truncated: result.truncated })
         })
         .catch(() => alive && setFailed('文件读取失败'))
     } else if (kind === 'text') {
@@ -1526,7 +1529,16 @@ function FileView({ api, path, onAskAi, onPathChanged }: { api: ExplorerApi; pat
   } else if (kind === 'pdf') {
     body =
       binary !== null ? (
-        <embed src={binary.url} type="application/pdf" style={{ flex: 1, borderRadius: 6 }} />
+        // 同样自绘：<embed> 会被 Chromium 套一圈浏览器自己的查看器外壳（见 pdf-reader.tsx）。
+        <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', padding: '0 8px 8px' }}>
+          <PdfReader
+            key={path}
+            bytes={binary.bytes}
+            name={basename(path)}
+            lib={PDFJS_LIB as unknown as PdfJsLib}
+            workerGzipBase64={PDFJS_WORKER_GZIP_BASE64}
+          />
+        </div>
       ) : (
         <div style={{ padding: 24, fontSize: 13, opacity: 0.6 }}>正在加载 PDF…</div>
       )
@@ -2773,6 +2785,9 @@ type RetainLibrary =
   /** 找不到数据目录：把找过的位置带出来，省得用户猜。 */
   | { kind: 'not-found'; searched: string[] }
 
+/** 一份待阅读的 PDF：字节 + 下载用的文件名。 */
+type RetainFile = { bytes: Uint8Array; name: string }
+
 type RetainApi = {
   load: (signal?: AbortSignal) => Promise<RetainLibrary>
   /** 读一份 PDF 的字节（base64 走线），面板自己 blob 化后内嵌渲染。 */
@@ -2859,9 +2874,10 @@ export function RetainPanel({ api }: { api: RetainApi }) {
   const [query, setQuery] = React.useState('')
   const [open, setOpen] = React.useState<RetainPage | null>(null)
   const [side, setSide] = React.useState<RetainSide>('translated')
-  const [pdf, setPdf] = React.useState<{ url: string; name: string } | null>(null)
-  const [sourcePdf, setSourcePdf] = React.useState<{ url: string; name: string } | null>(null)
-  const [comparePdf, setComparePdf] = React.useState<{ url: string; name: string } | null>(null)
+  // 存字节而不是 blob URL：自绘阅读器直接吃字节，省掉一层对象 URL 的创建与回收。
+  const [pdf, setPdf] = React.useState<RetainFile | null>(null)
+  const [sourcePdf, setSourcePdf] = React.useState<RetainFile | null>(null)
+  const [comparePdf, setComparePdf] = React.useState<RetainFile | null>(null)
   const [loading, setLoading] = React.useState(true)
   const [failed, setFailed] = React.useState<string | null>(null)
 
@@ -2890,18 +2906,9 @@ export function RetainPanel({ api }: { api: RetainApi }) {
     setOpen(page)
     setSide(page.sourcePath !== null || page.sideBySidePath !== null ? 'compare' : 'translated')
     setFailed(null)
-    setPdf((previous) => {
-      if (previous !== null) URL.revokeObjectURL(previous.url)
-      return null
-    })
-    setSourcePdf((previous) => {
-      if (previous !== null) URL.revokeObjectURL(previous.url)
-      return null
-    })
-    setComparePdf((previous) => {
-      if (previous !== null) URL.revokeObjectURL(previous.url)
-      return null
-    })
+    setPdf(null)
+    setSourcePdf(null)
+    setComparePdf(null)
   }, [])
 
   // 译文 PDF：切到「译文」才读。默认落在「对照」上，这时候预读十几兆译文纯属浪费。
@@ -2917,11 +2924,7 @@ export function RetainPanel({ api }: { api: RetainApi }) {
           setFailed('译文 PDF 读取失败')
           return
         }
-        const url = URL.createObjectURL(new Blob([bytes as unknown as BlobPart], { type: 'application/pdf' }))
-        setPdf((previous) => {
-          if (previous !== null) URL.revokeObjectURL(previous.url)
-          return { url, name: `${open.title}-translated.pdf` }
-        })
+        setPdf({ bytes, name: `${open.title}-translated.pdf` })
       })
       .catch((error: unknown) => alive && setFailed(error instanceof Error ? error.message : String(error)))
       .finally(() => alive && setLoading(false))
@@ -2938,11 +2941,7 @@ export function RetainPanel({ api }: { api: RetainApi }) {
       .read(open.sourcePath)
       .then((bytes) => {
         if (!alive || bytes === null) return
-        const url = URL.createObjectURL(new Blob([bytes as unknown as BlobPart], { type: 'application/pdf' }))
-        setSourcePdf((previous) => {
-          if (previous !== null) URL.revokeObjectURL(previous.url)
-          return { url, name: `${open.title}-source.pdf` }
-        })
+        setSourcePdf({ bytes, name: `${open.title}-source.pdf` })
       })
       .catch((error: unknown) => alive && setFailed(error instanceof Error ? error.message : String(error)))
     return () => {
@@ -2965,11 +2964,7 @@ export function RetainPanel({ api }: { api: RetainApi }) {
           setFailed('RetainPDF 没在运行，排不了对照版；先打开 RetainPDF 再回来点「对照」')
           return
         }
-        const url = URL.createObjectURL(new Blob([bytes as unknown as BlobPart], { type: 'application/pdf' }))
-        setComparePdf((previous) => {
-          if (previous !== null) URL.revokeObjectURL(previous.url)
-          return { url, name: `${open.title}-side-by-side.pdf` }
-        })
+        setComparePdf({ bytes, name: `${open.title}-side-by-side.pdf` })
       })
       .catch((error: unknown) => alive && setFailed(error instanceof Error ? error.message : String(error)))
       .finally(() => alive && setLoading(false))
@@ -2977,25 +2972,6 @@ export function RetainPanel({ api }: { api: RetainApi }) {
       alive = false
     }
   }, [api, open, side, comparePdf])
-
-  // blob URL 必须自己回收，否则每开一本书就漏一份 PDF。
-  React.useEffect(
-    () => () => {
-      setPdf((previous) => {
-        if (previous !== null) URL.revokeObjectURL(previous.url)
-        return null
-      })
-      setSourcePdf((previous) => {
-        if (previous !== null) URL.revokeObjectURL(previous.url)
-        return null
-      })
-      setComparePdf((previous) => {
-        if (previous !== null) URL.revokeObjectURL(previous.url)
-        return null
-      })
-    },
-    [],
-  )
 
   const pages = React.useMemo(() => {
     if (library === null || library.kind !== 'ok') return []
@@ -3010,7 +2986,7 @@ export function RetainPanel({ api }: { api: RetainApi }) {
   }, [library, query])
 
   if (open !== null) {
-    const blob = side === 'source' ? sourcePdf : side === 'compare' ? comparePdf : pdf
+    const current = side === 'source' ? sourcePdf : side === 'compare' ? comparePdf : pdf
     return (
       <div style={{ display: 'flex', flexDirection: 'column', minHeight: 0, flex: 1, padding: '8px 10px 10px' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8, flexShrink: 0, minWidth: 0 }}>
@@ -3051,43 +3027,38 @@ export function RetainPanel({ api }: { api: RetainApi }) {
               })}
             </div>
           )}
-          {blob !== null && (
-            <>
-              <span
-                onClick={() => {
-                  // 面板里是浏览器内置的 PDF 阅读器，工具栏很占地方；想整屏读就开新窗口。
-                  const opened = window.open('', '_blank')
-                  if (opened === null) return
-                  opened.location.href = blob.url
-                }}
-                title="在新窗口打开当前 PDF"
-                style={{ cursor: 'pointer', fontSize: 11, opacity: 0.75, whiteSpace: 'nowrap', flexShrink: 0 }}
-              >
-                新窗口
-              </span>
-              <span
-                onClick={() => {
-                  const anchor = document.createElement('a')
-                  anchor.href = blob.url
-                  anchor.download = blob.name
-                  anchor.click()
-                }}
-                title="下载当前 PDF"
-                style={{ cursor: 'pointer', fontSize: 11, opacity: 0.75, whiteSpace: 'nowrap', flexShrink: 0 }}
-              >
-                下载
-              </span>
-            </>
+          {current !== null && (
+            <span
+              onClick={() => {
+                // 想整屏读（或在别的窗口对照着看）就把字节交给系统查看器。
+                const url = URL.createObjectURL(new Blob([current.bytes as unknown as BlobPart], { type: 'application/pdf' }))
+                const opened = window.open(url, '_blank')
+                // 新窗口读完前不能回收；给它几分钟，失败了也只是多留一会。
+                if (opened === null) URL.revokeObjectURL(url)
+                else setTimeout(() => URL.revokeObjectURL(url), 300_000)
+              }}
+              title="在新窗口打开当前 PDF"
+              style={{ cursor: 'pointer', fontSize: 11, opacity: 0.75, whiteSpace: 'nowrap', flexShrink: 0 }}
+            >
+              新窗口
+            </span>
           )}
         </div>
         {failed !== null && <div style={{ ...mutedStyle, color: '#c25e5e', marginBottom: 6, flexShrink: 0 }}>{failed}</div>}
-        {blob === null ? (
+        {current === null ? (
           <div style={{ flex: 1, minHeight: 0, padding: 20, fontSize: 12.5, opacity: 0.6 }}>
             {loading ? '正在读取 PDF…' : '没有可显示的 PDF'}
           </div>
         ) : (
-          // minHeight 必须是 0：写死 320 会让它在浮窗/矮面板里撑出容器、把页脚顶掉。
-          <embed src={blob.url} type="application/pdf" style={{ flex: 1, minHeight: 0, borderRadius: 6 }} />
+          // 自绘阅读器：<embed> 会被 Chromium 套一圈浏览器自己的查看器外壳（黑框），
+          // 那层不是我们的 DOM、改不掉，所以自己用 pdf.js 画页面。见 pdf-reader.tsx。
+          <PdfReader
+            key={current.name}
+            bytes={current.bytes}
+            name={current.name}
+            lib={PDFJS_LIB as unknown as PdfJsLib}
+            workerGzipBase64={PDFJS_WORKER_GZIP_BASE64}
+          />
         )}
       </div>
     )

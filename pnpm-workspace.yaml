@@ -1,0 +1,4 @@
+# canvas 是 pdfjs-dist 的可选依赖，只在 Node 端把 PDF 画成位图时用得到；
+# 我们只在浏览器里渲染，不需要编译它（它要下 native 头文件，经常装不上）。
+allowBuilds:
+  canvas: false

@@ -17,6 +17,8 @@
     "src",
     "test",
     "client/remote.ts",
-    "client/panel.tsx"
+    "client/panel.tsx",
+    "client/pdf-reader.tsx",
+    "client/pdfjs-asset.ts"
   ]
 }

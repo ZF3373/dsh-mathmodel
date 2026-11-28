@@ -9,6 +9,9 @@ const npx = process.platform === 'win32' ? 'npx.cmd' : 'npx'
 
 const steps = [
   [npx, ['tsc', '-p', 'tsconfig.build.json']],
+  // pdf.js 资源（核心 + gzip 后的 worker）也是生成物：client/pdfjs-asset.ts。
+  // 它入库、又被 lib/client.js 内联，必须在打包前刷新，否则改了 pdfjs 版本却用着旧资源。
+  ['node', ['scripts/build-pdfjs.mjs']],
   [npx, ['tsc', '-p', 'tsconfig.client.json']],
   ['node', ['scripts/build-client.mjs']],
 ]

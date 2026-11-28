@@ -12,7 +12,7 @@ import { isNotInitialized, listGroups, readWhole, type ProjectConfig, type Works
 test('client bundle 符合 lazy-CJS factory 格式，外部依赖只在基座模块表内', () => {
   const bundle = readFileSync(new URL('../../lib/client.js', import.meta.url), 'utf8')
   assert.ok(bundle.includes('window.__ModuleLoader__.load({id:`dsh-mathmodel`,factory:require=>{'), 'factory 头部格式不符')
-  assert.ok(bundle.trimEnd().endsWith('return __panel\n}});'), 'factory 尾部格式不符')
+  assert.ok(bundle.trimEnd().endsWith('return __registry["./panel.js"]\n}});'), 'factory 尾部格式不符')
   // 宿主把本文件当 <script> 解析：括号不配对时 factory 不登记，侧栏面板入口静默消失。
   assert.doesNotThrow(() => new Script(bundle), 'bundle 语法不合法，宿主无法加载')
   assert.ok(bundle.includes('exports.apply'), '缺 exports.apply')
@@ -375,4 +375,40 @@ test('赛道决定视图集合：竞赛四页、科研六页，交集顺序稳�
   // 反向映射用的是项目 kind 的字面量 paper，不是赛道名 research。
   assert.equal(kindOfTrack('contest'), 'contest')
   assert.equal(kindOfTrack('research'), 'paper')
+})
+
+/**
+ * 阅读器必须自绘而不是嵌 <embed>：右栏里嵌 PDF 时 Chromium 会套一圈自己的查看器外壳
+ * （深色边框 + 页码 + 缩放 + 打印），那层不是我们的 DOM、CSS 改不到。这条测试钉住
+ * 「不要再退回 <embed>」，否则黑框会悄悄回来。
+ */
+test('译文阅读器自绘页面（pdf.js），不嵌 <embed>', () => {
+  const bundle = readFileSync(new URL('../../lib/client.js', import.meta.url), 'utf8')
+  // 只看「代码里真的创建了 embed 元素」，不能匹配注释——本包有多处注释在解释为什么不这么做。
+  assert.ok(
+    !/createElement\(\s*["']embed["']/i.test(bundle),
+    'bundle 里还在创建 <embed>，会重新出现 Chromium 的 PDF 外壳',
+  )
+  // pdf.js 资源必须在包内：worker 走 gzip+base64，运行时解压
+  assert.ok(bundle.includes('PDFJS_WORKER_GZIP_BASE64'), '缺内嵌的 pdf.js worker')
+  assert.ok(bundle.includes('DecompressionStream'), 'worker 解压路径缺失')
+  assert.ok(bundle.includes('PDFJS_LIB'), '缺内嵌的 pdf.js 核心')
+  // 关键：worker 必须跟文档同生命周期。共用单例时 destroy() 会把它杀掉，
+  // 切一次视图就报「PDFWorker.fromPort - the worker is being destroyed」。
+  assert.ok(bundle.includes('createWorker'), '缺按文档创建 worker 的逻辑')
+  assert.ok(bundle.includes('worker?.terminate()'), '销毁文档时必须回收 worker')
+})
+
+test('pdf.js 资源模块由脚本生成，版本与 devDependency 对齐', async () => {
+  const asset = await import('../client/pdfjs-asset.js')
+  // 测试跑在 .test-build/test/ 里，仓库根要退两级（上一处 bundle 路径用的是同一惯例）。
+  const pkg = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as {
+    devDependencies?: Record<string, string>
+  }
+  const pinned = pkg.devDependencies?.['pdfjs-dist']
+  assert.ok(pinned !== undefined, 'pdfjs-dist 应当在 devDependencies 里固定版本')
+  assert.equal(asset.PDFJS_VERSION, pinned.replace(/^[^0-9]*/, ''), '生成的资源与 package.json 版本不一致，重跑 build-pdfjs')
+  const lib = asset.PDFJS_LIB as { getDocument?: unknown }
+  assert.ok(typeof lib.getDocument === 'function', 'PDFJS_LIB 不是 pdf.js 的导出对象')
+  assert.ok(asset.PDFJS_WORKER_GZIP_BASE64.length > 1000, 'worker 资源为空')
 })

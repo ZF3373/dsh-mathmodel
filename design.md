@@ -723,7 +723,61 @@ dsh --profile __PROFILE__
 
 **验证**：152 用例全绿（新增 7 条：目录优先顺序、书名反推、`pipeline_summary` 接回原文、`run/backend.json` 长路径剥离、路径越界的 6 种形态、字节读取、未安装时的 `RETAINPDF_NOT_FOUND`）；另跑渲染级探针 18 条断言（用本机真实的 36 本已翻译书：列出、书名、目录、点开读 PDF、blob 化、embed、返回列表；没装时的空状态；有目录但没译文；没初始化项目也能读），全通过。
 
-### 0.13.0（当前）
+### 0.14.0（当前）
+
+**变更**：译文页（以及文件总管的 PDF 预览）不再用 `<embed>` 嵌 PDF，改成面板用 pdf.js 自绘页面，
+工具条换成自己的。起因是用户贴了张截图：「去掉边缘黑框，完全按照上一张图片的效果」。
+
+**根因：那圈黑框不属于我们。** `<embed type="application/pdf">` 交给浏览器内置查看器渲染，它会在页面上
+套一层自己的 UI（深色边框 + 标题栏 + 页码 + 缩放 + 下载/打印）。那是浏览器扩展的 shadow DOM，
+我们的 CSS 够不到。`#toolbar=0&navpanes=0&scrollbar=0&statusbar=0` 这类打开参数只有 Adobe 系查看器认，
+**Chromium 内置查看器直接忽略**——两种写法都用 headless Chrome 截图验证过，画面里照样是那圈外壳。
+所以要「只有页面」，只能不把 PDF 交给它。
+
+| 变更 | 内容 |
+|---|---|
+| 新增 | `client/pdf-reader.tsx`：canvas 逐页渲染 + 自有工具条（页码 / −%+ / 适应宽度 / 跳页 / 下载） |
+| 新增 | `scripts/build-pdfjs.mjs` → `client/pdfjs-asset.ts`：pdf.js 核心 + gzip 后的 worker（base64 内嵌） |
+| 打包 | `build-client.mjs` 支持本地模块图（remote / pdfjs-asset / pdf-reader / panel 按序内联） |
+| 替换 | 译文页与文件预览的 `<embed>` 都换成 `PdfReader` |
+| 依赖 | 新增 devDependency `pdfjs-dist@3.11.174`（结果按 gzip 内嵌，构建期才需要） |
+| 版本 | 0.13.0 → 0.14.0 |
+
+**取舍**：
+
+- **体积换样式**。pdf.js 核心 313KB + worker 1.06MB。worker 用 gzip+base64 内嵌、运行时用
+  `DecompressionStream` 解压成 Blob 再 `new Worker`，压到 380KB（不压是 1.42MB）。`lib/client.js`
+  从 209KB 涨到约 1.1MB，但它是懒加载的：不开译文页就不解析。用户明确要这个效果，这笔账划算。
+- **页面按需渲染**。48 页的对照 PDF 全画一遍约 1.5GB 画布内存，会直接崩。用 `IntersectionObserver`
+  只画视口附近（rootMargin 150%），滚远了收回成占位但仍撑住高度，滚动条不乱跳。
+- **worker 必须跟文档同生命周期**。这是唯一一个真正的坑：`PDFDocumentLoadingTask.destroy()`
+  （切视图、换书都会调）会连带销毁它用的 worker。最初做成进程级单例，结果切一次「译文」就报
+  「PDFWorker.fromPort - the worker is being destroyed」，页面全白。改成每份文档建自己的 worker、
+  销毁时一起 `terminate()`；解压后的源码仍然共享，多出来的只是 `new Worker` 本身。
+- **pdf.js 的 Node 分支要显式挡掉**。它的 build 产物里带 `require("fs")` / `require("canvas")` /
+  `require("http")` 等 Node 专用路径，浏览器里永远走不到，但原样留着会让客户端产物出现非基座模块的
+  `require`（宿主按基座模块表解析会失败）。生成时统一改写成 `__nodeOnlyRequire(id)`——一个明确抛错
+  的守卫，走错了会说清楚是「Node 专用路径」，而不是含糊的 ReferenceError。
+- **`pdfjs-dist` 的 `canvas` 可选依赖不编译**。它是 Node 端把 PDF 画成位图用的，我们只在浏览器渲染。
+  在 `pnpm-workspace.yaml` 里显式 `allowBuilds: canvas: false`，否则 `pnpm install` 会因未批准的构建脚本失败。
+
+**踩到的两个真 bug**（都是先看到「页面全白」才查出来的，测试本身不会报）：
+
+1. **尺寸振荡**。`PdfPage` 把渲染后的尺寸回传给父级，父级又用它算「适应宽度」倍率：
+   scale→尺寸→倍率→scale 循环，canvas 被反复清空，永远画不完。改成回传 **scale=1 的自然尺寸**。
+2. **worker 提前销毁**，见上。
+
+两个 bug 都被「渲染失败」的静默 `catch` 掩盖过——第一版里 `catch {}` 把异常吞了，只剩下白屏。
+现在失败会显示在页面上（`第 N 页渲染失败：…`），只有「渲染被取消」这种正常路径才忽略。
+
+**验证**：161 用例全绿（新增 2 条：bundle 里不得创建 `<embed>` 元素且必须带内嵌 pdf.js 资源、
+生成的资源模块版本与 devDependency 对齐）；另用 headless Chrome + CDP 真跑面板 bundle（挂真 React、
+喂真 48 页对照 PDF）逐项核验：`embeds=0`、canvas 确实画出内容（不是白页）、
+缩放 −/+ 与「适应宽度」生效、页码随滚动更新到第 20 页、译文/原文/对照来回切与换书都不报错、
+懒渲染生效（48 页只建 4 个 canvas）。另把 pdf.js 直接渲染的首页与 Chromium 内置查看器对比过，
+中文、公式、字体一致。
+
+### 0.13.0
 
 **变更**：把「译文」页的阅读态从单一 PDF 扩成「译文 / 对照 / 原文」三选一，**默认落在「对照」**——
 左栏英文原文、右栏中文译文、逐页等高对齐，就是 RetainPDF 自己的阅读器那个效果。

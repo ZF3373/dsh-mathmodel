@@ -15,7 +15,9 @@ if (build.status !== 0) {
   process.exit(build.status ?? 1)
 }
 
-const status = spawnSync('git', ['status', '--porcelain', '--', 'dist', 'lib'], { cwd: root, encoding: 'utf8' })
+// client/pdfjs-asset.ts 也是生成物（scripts/build-pdfjs.mjs），一并纳入检查：
+// 它被 lib/client.js 内联，只查 dist 与 lib 会漏掉「资源换了但没重建」的情况。
+const status = spawnSync('git', ['status', '--porcelain', '--', 'dist', 'lib', 'client/pdfjs-asset.ts'], { cwd: root, encoding: 'utf8' })
 if (status.status !== 0) {
   console.error('check-built: git status 执行失败（不在 git 仓库里？），无法判定产物新鲜度')
   process.exit(1)
