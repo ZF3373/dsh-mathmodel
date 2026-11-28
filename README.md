@@ -218,20 +218,37 @@ $$ \lambda^{(*)} = \underset{\lambda\in\Lambda}{argmin} \; \mathbb{E}_{x\sim\mat
 
 右栏宽度可拖。面板按容器宽度自适应：宽时文件树与预览并排；窄到 520px 以下自动切成「列表 / 预览」二选一，预览顶部给出 `‹ 文件列表` 的回头路。弹层（表单、图表大图）覆盖在面板自身之上，不会跑出右栏。
 
-### 初始化不再需要回答四个问题
+### 一键初始化：不再有任何问答（0.18.0）
 
-面板点「初始化项目」时先调 `probe`：扫一遍工作区，从已有正文推出排版引擎（`.typ`/`.tex`/`.md` 计数）、论文语言（正文是否含中日韩字符）、项目标题（第一个标题，其次目录名）、项目类型（正文里有没有「问题一 / Problem A / 赛题」这类线索）、以及 `code/ figures/ results/ library/` 的实际目录名。推出来的值**预填在表单里**，通常直接点「创建骨架」就行；要改就在同一个表单里改，不再有连环弹窗。
+空态页点「一键初始化」按钮就建好骨架，**没有表单、没有弹窗、不需要跟 AI 说话**：项目类型由面板顶部的赛道决定（没选过赛道时让探测建议说话）；其余交给 `probe`——扫一遍工作区，从已有正文推出排版引擎（`.typ`/`.tex`/`.md` 计数）、论文语言（正文是否含中日韩字符）、项目标题（第一个标题，其次目录名），以及 `code/ figures/ results/ library/` 的实际目录名。探测失败也不拦路，回退默认值（Typst、中文、目录名）照样建骨架。
 
-`mma_init` 的 `kind`/`title`/`language`/`engine` 也全部改成可选，缺省走同一套推导——模型侧同样可以只给 `projectDir`。
+初始化后要改标题、语言、赛事标识、子问题数，去「总览」页右上角的「项目设置」，改动重新走 `init` 合并配置（骨架不重建）。排版引擎与项目类型在初始化后固定——`mma_init` 的幂等语义是骨架只在首次生成，引擎或类型变了就另起一套骨架会与已写的正文并存成两份。
+
+`mma_init` 的 `kind`/`title`/`language`/`engine` 全部可选，缺省走同一套推导——模型侧同样可以只给 `projectDir`；常规路径是面板一键初始化，这个工具只在用户要 AI 代为初始化时才用。
+
+### 数模竞赛增强：选型知识库、编译门禁与验收（0.19.0）
+
+参照 [jihe520/MathModelAgent](https://github.com/jihe520/MathModelAgent) 的 skills 工作流补齐竞赛线的四块能力：
+
+- **建模选型知识库**：新规范主题 `model-selection`——五大题型识别、选型决策树（预测/评价/优化/分类/机理五路）、六类模型的关键防错速查（AHP 一致性、熵权方向、TOPSIS 量纲、scipy 取负、整数取整、时序划分、刚性 ODE 求解器……）、高频组合与美赛题型规律。`mma_guide(topic="model-selection")` 随取随用。
+- **编译门禁**：面板「总览」新增「编译论文」按钮（`compileCheck` 端点，走宿主 shell 服务）：探测 typst/xelatex → 编译主文件 → 报错解析成清单进检查结果区。编译器没装返回友好提示而不是报错。AI 侧的编译在 verify 步骤由它用 bash 完成（Typst 一遍、xelatex 两遍），`mma_check` 保持只读。
+- **章节完备性检查**：`ABSTRACT_MISSING`（error，竞赛缺摘要章节）、`SENSITIVITY_MISSING`（warn，竞赛缺灵敏度/模型检验章节——骨架默认生成该节，被删才报）。
+- **验收报告**：verify 步骤要求写 `reports/VERIFY_REPORT.md`（结论 PASS/FAIL + 检查项表）；编码防错速查、非数据图（技术路线图）规范与美赛专项（25 页上限、Summary Sheet、AI 使用声明、评分维度）补进对应 guide。
+
+赛事官方模板不随包分发（上游仓库声明个人免费使用、商用受限，与 MIT 许可冲突）；用赛事模板时把模板放进 `paper/` 并保留 `sections/` 引入顺序，检查工具不依赖模板内部实现。
 
 ### 直连与权限
 
-面板通过 owner-only 的 `mathmodel` Remote 命名空间直连宿主，共 36 个端点：
+面板通过 owner-only 的 `mathmodel` Remote 命名空间直连宿主，共 56 个端点：
 
 - 项目与登记：`probe`、`settings`、`init`、`guide`、`record`、`check`、`translateWorkspace`、`glossary`、`library`
 - 工作流与审稿：`workflowStart`、`workflowStatus`、`workflowApprove`、`reviewStatus`、`reviewRecord`、`reviewRun`、`reviewFixTasks`
 - 研究与实验：`ideaBoard`、`generateIdeas`、`refineIdea`、`removeIdea`、`searchLiterature`、`registerPapers`、`checkNovelty`、`experimentBoard`、`planExperiments`、`bindExperiment`、`stepExperiment`、`experimentNotes`、`reopenExperiment`
 - 文件直改与生成：`readText`、`writeText`、`createFile`、`deleteFile`、`renameFile`、`translateContinue`、`figureReplan`
+- RetainPDF 译文：`retainPdfLibrary`、`retainPdfFile`、`retainPdfSideBySide`
+- 本机文章翻译：`paperFolder`、`paperConfigRead`、`paperConfigWrite`、`paperConfigProbe`、`paperTasks`、`paperResult`、`paperDelete`、`paperTranslate`、`paperPdfFile`
+- 收件箱与环境自检：`intakeFiles`、`intakeUpload`、`intakeDelete`、`intakeProbe`
+- 译文库与编译：`translationLibrary`、`translationLibraryAdd`、`translationLibraryRemove`、`compileCheck`
 
 所有端点只允许 owner 页面调用；项目路径限制在当前工作区内，文本写入原子化，删除进入 `.mma/trash/`。生成任务用 `agentDefaultModel.currentSelection()` 选中的宿主当前模型，**不读取也不写入聊天上下文，不创建会话**。浏览器半侧是预构建的 `lib/client.js`（lazy-CJS factory，React 与 zod 由页面基座提供），随包分发；它向宿主声明 `sidebarRightTabs` / `sidebarRight` 两个客户端服务，再走官方两段注册（类型 + 正文槽）把自己装进右栏。
 
@@ -261,7 +278,7 @@ $$ \lambda^{(*)} = \underset{\lambda\in\Lambda}{argmin} \; \mathbb{E}_{x\sim\mat
 
 在 dsh `0.2.2-rc.5` 上实测过 0.1.x–0.6.x 的安装与工具注册（0.1.x 三轮实测记录见 [design.md](design.md) 第 11 节）；0.7.0、0.8.0 与 0.9.0 用「桩 ctx 物化 bundle 跑 apply」的方式做了注册级验收，0.9.0 另外加了一个真跑组件树的渲染级探针（见下）。
 
-版本脉络：0.2.0 翻译与文献；0.3.0 桌面面板；0.4.0 文件总管；0.5.0 参考 Modex 加工作流流水线、审批门与对抗审稿循环；0.6.0 面板改成操作主体（owner-only Remote、文件直改、宿主模型独立生成）；0.6.1 修打包脚本少写 `}` 导致面板入口静默消失；0.7.0 参考 AI-Scientist 加想法生成 / 新颖性检索 / 实验闭环 / ensemble 审稿，面板录入换成表单，并把构建产物入库做到装完即用；0.8.0 面板从「左侧栏入口 + 占满主列」改成右侧栏 tab（两段注册 + 引导页胶囊 + 侧栏按钮），并按右栏宽度自适应；0.9.0 面板按赛道分成「数模竞赛」与「科研论文」两部分：视图集合、顶部阶段条与总览卡片各自分化，有项目时跟随 `kind` 锁死、没项目时记住你上次选的赛道；0.11.0 新增「译文」页：直读 RetainPDF 的译文产物（数据目录自动探测、原文靠 pipeline_summary 接回、路径在宿主侧重校验），不依赖它的后端进程；0.12.1 译文页改成直接用 PDF 读、书名取第 1 页标题块里真正的中文题（原先只能显示 05 / main 这类编号）；0.13.0 译文页加「对照」：读 RetainPDF 自己排的 `side-by-side.pdf`（左原文右译文、公式图表都在 PDF 里），盘上没有时请它现排一次再读回**无水印原件**；0.14.0 把 `<embed>` 换成自绘阅读器（内嵌 pdf.js，gzip 后的 worker 解压成 Blob Worker），去掉 Chromium 内置查看器那圈改不掉的黑框，工具条换成面板自己的；0.15.1 修「文章」页三处暗病（选择文件夹接错命名空间导致点了没反应、翻译同步阻塞无进度、进度写盘临时名冲突）；0.15.0 新增「文章」页：面板内选文件夹 → 浏览 PDF → 发起翻译 → 读译文，走自建流水线（PaddleOCR 云服务做块级版面分析拿真 LaTeX 公式 + DSH 已有模型做块级翻译，公式块永不送模型），配置存插件数据目录且改完即时生效，与原有「译文」页完全并存；0.10.0 把面板内部状态从 window 事件总线换成实例级 store（修掉同一会话开两个分栏时弹窗两处同时出现），提示条改成会自动消失、`keepMounted` 保住切走的面板状态、注册改由 `ctx.effect` 回收，并接上右栏的刷新命令。
+版本脉络：0.2.0 翻译与文献；0.3.0 桌面面板；0.4.0 文件总管；0.5.0 参考 Modex 加工作流流水线、审批门与对抗审稿循环；0.6.0 面板改成操作主体（owner-only Remote、文件直改、宿主模型独立生成）；0.6.1 修打包脚本少写 `}` 导致面板入口静默消失；0.7.0 参考 AI-Scientist 加想法生成 / 新颖性检索 / 实验闭环 / ensemble 审稿，面板录入换成表单，并把构建产物入库做到装完即用；0.8.0 面板从「左侧栏入口 + 占满主列」改成右侧栏 tab（两段注册 + 引导页胶囊 + 侧栏按钮），并按右栏宽度自适应；0.9.0 面板按赛道分成「数模竞赛」与「科研论文」两部分：视图集合、顶部阶段条与总览卡片各自分化，有项目时跟随 `kind` 锁死、没项目时记住你上次选的赛道；0.11.0 新增「译文」页：直读 RetainPDF 的译文产物（数据目录自动探测、原文靠 pipeline_summary 接回、路径在宿主侧重校验），不依赖它的后端进程；0.12.1 译文页改成直接用 PDF 读、书名取第 1 页标题块里真正的中文题（原先只能显示 05 / main 这类编号）；0.13.0 译文页加「对照」：读 RetainPDF 自己排的 `side-by-side.pdf`（左原文右译文、公式图表都在 PDF 里），盘上没有时请它现排一次再读回**无水印原件**；0.14.0 把 `<embed>` 换成自绘阅读器（内嵌 pdf.js，gzip 后的 worker 解压成 Blob Worker），去掉 Chromium 内置查看器那圈改不掉的黑框，工具条换成面板自己的；0.15.1 修「文章」页三处暗病（选择文件夹接错命名空间导致点了没反应、翻译同步阻塞无进度、进度写盘临时名冲突）；0.15.0 新增「文章」页：面板内选文件夹 → 浏览 PDF → 发起翻译 → 读译文，走自建流水线（PaddleOCR 云服务做块级版面分析拿真 LaTeX 公式 + DSH 已有模型做块级翻译，公式块永不送模型），配置存插件数据目录且改完即时生效，与原有「译文」页完全并存；0.18.0 面板初始化改成一键完成（赛道定类型、探测推标题/引擎/语言、无问答弹窗），配置改去「总览」的「项目设置」；0.19.0 对标 MathModelAgent 补齐竞赛线：建模选型知识库 guide、编译检查（面板「编译论文」按钮 + 端点）、摘要与灵敏度章节检查、验收报告要求；0.10.0 把面板内部状态从 window 事件总线换成实例级 store（修掉同一会话开两个分栏时弹窗两处同时出现），提示条改成会自动消失、`keepMounted` 保住切走的面板状态、注册改由 `ctx.effect` 回收，并接上右栏的刷新命令。
 
 `pnpm test` 152 个用例全绿，覆盖：四个引擎（想法档案、检索解析与两个引擎、实验闭环的改码/执行/回喂/重试/备份、ensemble 的均值与元审）、工作区探测与 `mma_init` 零参数初始化、六条新检查项、Remote 端点与 descriptor 的 1:1 契约、路径安全、原子写、模型流式调用、客户端 bundle 的格式与基座模块白名单，**0.8.0 的右栏注册契约**——用桩 `ctx` 物化 `lib/client.js` 并真跑一遍 `apply`，核对 tab 类型（id/kind/引导页胶囊）、正文槽 keyed 派发与按会话注入、侧栏按钮点击即 `openTab('mathmodel')`，并断言 `main` / `sidebar.panellist` 两个左侧栏入口已经消失——以及 **0.9.0 的赛道切分**：竞赛四页 / 科研六页、`trackOfKind` 与 `kindOfTrack` 的双向映射、公共页顺序一致。
 
@@ -277,7 +294,7 @@ $$ \lambda^{(*)} = \underset{\lambda\in\Lambda}{argmin} \; \mathbb{E}_{x\sim\mat
 | 工具 | 做什么 | 何时调用 |
 |---|---|---|
 | `mma_init` | 建项目骨架与论文章节，写 `.mma/project.json`；`kind`/`title`/`language`/`engine` 都可省略，由工作区探测推导；重复调用只合并配置 | 开始一个新题目 |
-| `mma_guide` | 按主题返回规范：流程、赛题解读、选模型、选题、新颖性、编码、图表、结果分析、章节、表达、引用、翻译、文献、审稿、实验 | 进入每个阶段之前 |
+| `mma_guide` | 按主题返回规范：流程、赛题解读、选型原则、选型决策树与逐类防错、选题、新颖性、编码、图表、结果分析、章节、表达、引用、翻译、文献、审稿、实验 | 进入每个阶段之前 |
 | `mma_workflow` | 工作流流水线：start 启动（竞赛四步 / 科研六步），status 看步骤时间线，approve 记录用户拍板 | 项目初始化后启动；每完成一步、每次拍板后查 status |
 | `mma_record` | 把关键数值登记到 `results/registry.json`，按 `key` 覆盖 | 每跑出一个要写进论文的数 |
 | `mma_check` | 推导当前阶段，并逐条返回论文/翻译/文献问题（带 `code` 与修法） | 每写完一节、每译完一批、交稿前 |
@@ -316,6 +333,8 @@ $$ \lambda^{(*)} = \underset{\lambda\in\Lambda}{argmin} \; \mathbb{E}_{x\sim\mat
 | `FIG_UNREFERENCED` | warn | `figures/` 下的图没被引用 |
 | `CITE_UNUSED` | warn | 文献表里定义了、正文一次没引 |
 | `ABSTRACT_NO_VALUE` | warn | 竞赛论文摘要里没有具体数值 |
+| `ABSTRACT_MISSING` | error | 竞赛论文没有摘要章节 |
+| `SENSITIVITY_MISSING` | warn | 竞赛论文没有灵敏度分析/模型检验章节 |
 | `NUMBER_UNTRACKED` | warn | 正文的高精度数值没有登记 |
 | `SECTION_EMPTY` | warn | 章节只有标题 |
 | `LIST_HEAVY` | warn | 单节列表项超过 `listLimit` |

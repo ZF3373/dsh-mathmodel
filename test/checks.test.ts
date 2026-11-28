@@ -8,6 +8,7 @@ import { unusedCitationCheck, citationCheck } from '../src/checks/citations.js'
 import { labelRefCheck } from '../src/checks/labels.js'
 import { includeCheck } from '../src/checks/includes.js'
 import { abstractValueCheck } from '../src/checks/abstract.js'
+import { abstractMissingCheck, sensitivityMissingCheck } from '../src/checks/contest.js'
 import { figureCheck } from '../src/checks/figures.js'
 import { listHeavyCheck, placeholderCheck, sectionEmptyCheck } from '../src/checks/text.js'
 import { untrackedNumberCheck, valueCheck } from '../src/checks/values.js'
@@ -315,6 +316,29 @@ test('摘要没有数值时给出 warn，只有竞赛论文才查', async () => 
 
   const research = context(typstAdapter, [file(body)], { project: { ...PROJECT, kind: 'paper' } })
   assert.deepEqual(await abstractValueCheck.run(research), [])
+})
+
+test('竞赛论文缺摘要或灵敏度章节时提示，科研项目不查', async () => {
+  const noAbstract = file('= 问题重述\n\n题面给出了数据。\n\n= 模型检验与灵敏度分析\n\n参数扰动 0.1。\n')
+  const missing = await abstractMissingCheck.run(context(typstAdapter, [noAbstract]))
+  assert.deepEqual(missing.map((issue) => issue.code), ['ABSTRACT_MISSING'])
+  assert.equal(missing[0]?.severity, 'error')
+
+  const withAbstract = file('= 摘要\n\nRMSE 为 0.1479。\n\n= 灵敏度分析\n\n扰动 0.1。\n')
+  assert.deepEqual(await abstractMissingCheck.run(context(typstAdapter, [withAbstract])), [])
+  assert.deepEqual(await sensitivityMissingCheck.run(context(typstAdapter, [withAbstract])), [])
+
+  const noSensitivity = file('= 摘要\n\nRMSE 为 0.1479。\n\n= 模型评价\n\n优点明显。\n')
+  const sens = await sensitivityMissingCheck.run(context(typstAdapter, [noSensitivity]))
+  assert.deepEqual(sens.map((issue) => issue.code), ['SENSITIVITY_MISSING'])
+  assert.equal(sens[0]?.severity, 'warn')
+
+  // Summary Sheet 算摘要；科研项目两种检查都不产出。
+  const summary = file('= Summary Sheet\n\nOur model achieves RMSE 0.15.\n')
+  assert.deepEqual(await abstractMissingCheck.run(context(typstAdapter, [summary])), [])
+  const paperProject = context(typstAdapter, [noAbstract], { project: { ...PROJECT, kind: 'paper' } })
+  assert.deepEqual(await abstractMissingCheck.run(paperProject), [])
+  assert.deepEqual(await sensitivityMissingCheck.run(paperProject), [])
 })
 
 test('图表检查：缺图是 error，缺 caption 与未引用是 warn', async () => {

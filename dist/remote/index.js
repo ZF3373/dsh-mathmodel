@@ -49,6 +49,7 @@ import { addFolder, readLibrary, removeFolder } from '../paper/library.js';
 import { continueTranslation } from './translate.js';
 import { runReview, reviewFixTasks } from './review.js';
 import { replanFigure } from './figure.js';
+import { compileCheck } from './compile.js';
 import { generateIdeas, readIdeaBoard, refineIdea, removeIdea } from './ideation.js';
 import { checkNovelty, registerPapers, searchLiterature } from './novelty.js';
 import { bindExperiment, experimentBoard, experimentNotes, planExperiments, reopenExperiment, stepExperiment } from './experiment.js';
@@ -136,6 +137,7 @@ let MathModelRemote = (() => {
     let _intakeUpload_decorators;
     let _intakeDelete_decorators;
     let _intakeProbe_decorators;
+    let _compileCheck_decorators;
     let _probe_decorators;
     let _settings_decorators;
     let _ideaBoard_decorators;
@@ -194,6 +196,7 @@ let MathModelRemote = (() => {
             _intakeUpload_decorators = [Remote];
             _intakeDelete_decorators = [Remote];
             _intakeProbe_decorators = [Remote];
+            _compileCheck_decorators = [Remote];
             _probe_decorators = [Remote];
             _settings_decorators = [Remote];
             _ideaBoard_decorators = [Remote];
@@ -249,6 +252,7 @@ let MathModelRemote = (() => {
             __esDecorate(this, null, _intakeUpload_decorators, { kind: "method", name: "intakeUpload", static: false, private: false, access: { has: obj => "intakeUpload" in obj, get: obj => obj.intakeUpload }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _intakeDelete_decorators, { kind: "method", name: "intakeDelete", static: false, private: false, access: { has: obj => "intakeDelete" in obj, get: obj => obj.intakeDelete }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _intakeProbe_decorators, { kind: "method", name: "intakeProbe", static: false, private: false, access: { has: obj => "intakeProbe" in obj, get: obj => obj.intakeProbe }, metadata: _metadata }, null, _instanceExtraInitializers);
+            __esDecorate(this, null, _compileCheck_decorators, { kind: "method", name: "compileCheck", static: false, private: false, access: { has: obj => "compileCheck" in obj, get: obj => obj.compileCheck }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _probe_decorators, { kind: "method", name: "probe", static: false, private: false, access: { has: obj => "probe" in obj, get: obj => obj.probe }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _settings_decorators, { kind: "method", name: "settings", static: false, private: false, access: { has: obj => "settings" in obj, get: obj => obj.settings }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _ideaBoard_decorators, { kind: "method", name: "ideaBoard", static: false, private: false, access: { has: obj => "ideaBoard" in obj, get: obj => obj.ideaBoard }, metadata: _metadata }, null, _instanceExtraInitializers);
@@ -673,6 +677,10 @@ let MathModelRemote = (() => {
         /** 本机工具链自检：xelatex / typst / pandoc / python / pandas / matplotlib。 */
         intakeProbe(projectDir, signal) {
             return this.fileOperation((current) => probeEnvironment(this.ctx, projectDir, current), signal);
+        }
+        /** 编译论文主文件并解析报错；编译器缺失返回 compiler=null，不抛内部错误。 */
+        compileCheck(projectDir, signal) {
+            return this.fileOperation((current) => compileCheck(this.ctx, projectDir, current), signal);
         }
         /** 初始化前就能调：探测工作区形态，面板据此把初始化变成一次确认。 */
         probe(projectDir, signal) {

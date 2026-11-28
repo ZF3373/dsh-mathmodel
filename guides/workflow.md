@@ -6,10 +6,16 @@
 
 | 步骤 | 做什么 | 产物 | 审批门 |
 |---|---|---|---|
-| modeling 赛题分析与建模 | 拆子问题、预检歧义假设、选模型、写公式 | `reports/ANALYSIS_MODELING_REPORT.md` 非空 | ✓ 建模思路须用户确认 |
-| coding 编码与图表 | 可复现求解代码，跑结果，画数据图 | 脚本、登记、图各 ≥1 | |
+| modeling 赛题分析与建模 | 拆子问题、预检歧义假设、选模型（参考 model-selection 规范）、写公式 | `reports/ANALYSIS_MODELING_REPORT.md` 非空 | ✓ 建模思路须用户确认 |
+| coding 编码与图表 | 可复现求解代码，跑结果，画数据图（遵守编码防错速查） | 脚本、登记、图各 ≥1 | |
 | writing 论文撰写 | 按章节组织正文，插入图表公式 | 主文件存在且至少一节有正文 | |
-| verify 校验 | 修 `mma_check` 的 error，再处理 warn | error 数为 0 | ✓ 交稿前须用户确认 |
+| verify 校验 | 编译修到通过；修 `mma_check` 的 error 再处理 warn；写验收报告 | 编译产出 PDF + error 数为 0 + `reports/VERIFY_REPORT.md` | ✓ 交稿前须用户确认 |
+
+verify 步骤的固定动作：
+
+1. 先编译：Typst 用 `typst compile paper/main.typ`；LaTeX 用 `xelatex -interaction=nonstopmode` **跑两遍**（解决交叉引用），编译失败逐条修到通过。编译器没装先告诉用户（面板「文件」页有环境自检）。
+2. `mma_check`：先修 severity=error，再处理 warn；竞赛论文缺摘要章节（`ABSTRACT_MISSING`）或缺灵敏度分析（`SENSITIVITY_MISSING`）在这里补。
+3. 写 `reports/VERIFY_REPORT.md`：结论 PASS/FAIL + 检查项表（章节结构、图表引用、数值一致性、文本门禁、编译、仍需处理的问题）。编译没产出 PDF 或 error 未清零就写 FAIL，不要硬写 PASS。
 
 ## 科研流水线（research）
 

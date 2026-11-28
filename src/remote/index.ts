@@ -16,6 +16,7 @@ import { addFolder, readLibrary, removeFolder } from '../paper/library.js'
 import { continueTranslation } from './translate.js'
 import { runReview, reviewFixTasks } from './review.js'
 import { replanFigure } from './figure.js'
+import { compileCheck } from './compile.js'
 import { generateIdeas, readIdeaBoard, refineIdea, removeIdea } from './ideation.js'
 import { checkNovelty, registerPapers, searchLiterature } from './novelty.js'
 import { bindExperiment, experimentBoard, experimentNotes, planExperiments, reopenExperiment, stepExperiment } from './experiment.js'
@@ -551,6 +552,12 @@ export class MathModelRemote extends TypertRemoteService {
   @Remote
   intakeProbe(projectDir: string, signal: AbortSignal): Promise<unknown> {
     return this.fileOperation((current) => probeEnvironment(this.ctx, projectDir, current), signal)
+  }
+
+  /** 编译论文主文件并解析报错；编译器缺失返回 compiler=null，不抛内部错误。 */
+  @Remote
+  compileCheck(projectDir: string, signal: AbortSignal): Promise<unknown> {
+    return this.fileOperation((current) => compileCheck(this.ctx, projectDir, current), signal)
   }
 
   /** 初始化前就能调：探测工作区形态，面板据此把初始化变成一次确认。 */

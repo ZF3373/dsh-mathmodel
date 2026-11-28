@@ -7,6 +7,7 @@ export const GUIDE_TOPICS = [
   'workflow',
   'problem-analysis',
   'modeling',
+  'model-selection',
   'ideation',
   'novelty',
   'experiment',

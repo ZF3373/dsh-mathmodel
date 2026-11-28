@@ -447,6 +447,18 @@ type ProbeRaw = {
   dirs: Record<string, string>
 }
 
+/** compileCheck 端点的返回；errors 是编译器报错，映射进检查结果区展示。 */
+type CompileReport = {
+  engine: string
+  compiler: string | null
+  ok: boolean
+  skipped: boolean
+  outputPdf: string | null
+  errors: Array<{ file: string | null; line: number | null; message: string }>
+  detail: string | null
+  seconds: number
+}
+
 function FormDialog({ request }: { request: FormRequest }) {
   const initial = React.useMemo(() => {
     const state: Record<string, string> = {}
@@ -976,10 +988,10 @@ function OverviewPanel({ model, api, track, pipeline }: { model: PanelModel; api
   if (model.kind === 'no-project') {
     return (
       <div style={{ padding: 24, fontSize: 13, opacity: 0.7 }}>
-        当前会话的工作区里没有 <code>.mma/project.json</code>。点击下方按钮直接在面板中初始化项目；
-        面板顶部的赛道决定骨架按「{TRACK_LABEL[track]}」那一套建。
+        当前会话的工作区里没有 <code>.mma/project.json</code>。点击下方按钮一键初始化：面板顶部的赛道决定骨架按「{TRACK_LABEL[track]}」那一套建，
+        标题、引擎、语言由工作区内容自动推导，之后可在「项目设置」里改，全程没有问答弹窗。
         <div style={{ marginTop: 16 }}>
-          <ActionButton label={`初始化${TRACK_LABEL[track]}项目`} primary onClick={api.startInit} />
+          <ActionButton label={`一键初始化${TRACK_LABEL[track]}项目`} primary onClick={api.startInit} />
         </div>
       </div>
     )
@@ -1021,6 +1033,9 @@ function OverviewPanel({ model, api, track, pipeline }: { model: PanelModel; api
             {badge}
           </span>
         ))}
+        <span style={{ marginLeft: 'auto' }}>
+          <ActionButton label="项目设置" small onClick={() => api.editProjectSettings(project)} />
+        </span>
       </div>
       {model.workspaceLabel !== null && <div style={{ ...mutedStyle, ...monoStyle, marginBottom: 12 }}>{model.workspaceLabel}</div>}
 
@@ -1037,8 +1052,9 @@ function OverviewPanel({ model, api, track, pipeline }: { model: PanelModel; api
             <span style={{ ...mutedStyle, marginLeft: 'auto' }}>当前 {STAGE_LABEL[currentStage]}</span>
           </div>
           {productRow}
-          <div style={{ marginTop: 10 }}>
+          <div style={{ marginTop: 10, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <ActionButton label="运行 mma_check" primary onClick={api.startCheck} />
+            <ActionButton label="编译论文" onClick={api.compilePaper} />
           </div>
         </div>
       ) : (
@@ -1093,6 +1109,7 @@ function OverviewPanel({ model, api, track, pipeline }: { model: PanelModel; api
           {productRow}
           <div style={{ marginTop: 10, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <ActionButton label="运行 mma_check" primary onClick={api.startCheck} />
+            <ActionButton label="编译论文" onClick={api.compilePaper} />
           </div>
         </div>
       )}
@@ -2349,9 +2366,9 @@ function PipelinePanel({ model, api }: { model: PipelineModel; api: PanelApi }) 
   if (model.kind === 'no-project') {
     return (
       <div style={{ padding: 24, fontSize: 13, opacity: 0.7 }}>
-        当前会话的工作区里没有 <code>.mma/project.json</code>。先初始化项目再启动流水线。
+        当前会话的工作区里没有 <code>.mma/project.json</code>。先一键初始化项目再启动流水线。
         <div style={{ marginTop: 16 }}>
-          <ActionButton label="初始化项目" primary onClick={api.startInit} />
+          <ActionButton label="一键初始化项目" primary onClick={api.startInit} />
         </div>
       </div>
     )
@@ -2853,9 +2870,9 @@ function ResearchPanel({ model, api }: { model: ResearchModel; api: PanelApi }) 
   if (model.kind === 'no-project') {
     return (
       <div style={{ padding: 24, fontSize: 13, opacity: 0.7 }}>
-        当前工作区还没有初始化项目。初始化后即可在此生成想法与验证新颖性。
+        当前工作区还没有初始化项目。一键初始化后即可在此生成想法与验证新颖性。
         <div style={{ marginTop: 16 }}>
-          <ActionButton label="初始化项目" primary onClick={() => void api.startInit()} />
+          <ActionButton label="一键初始化项目" primary onClick={() => void api.startInit()} />
         </div>
       </div>
     )
@@ -2948,9 +2965,9 @@ function LabPanel({ model, api }: { model: LabModel; api: PanelApi }) {
   if (model.kind === 'no-project') {
     return (
       <div style={{ padding: 24, fontSize: 13, opacity: 0.7 }}>
-        当前工作区还没有初始化项目，也就没有实验档案。
+        当前工作区还没有初始化项目，也就没有实验档案。一键初始化后再来。
         <div style={{ marginTop: 16 }}>
-          <ActionButton label="初始化项目" primary onClick={() => void api.startInit()} />
+          <ActionButton label="一键初始化项目" primary onClick={() => void api.startInit()} />
         </div>
       </div>
     )
@@ -3057,7 +3074,11 @@ type PanelApi = {
   lab: () => Promise<LabModel>
   explorer: ExplorerApi
   startInit: () => Promise<void>
+  /** 初始化后的配置入口：改标题 / 语言 / 赛事 / 子问题数，重新走 init 合并配置（骨架不重建）。 */
+  editProjectSettings: (project: ProjectConfig) => void
   startCheck: () => void
+  /** 编译论文主文件（面板端点走宿主 shell），报错进检查结果区。 */
+  compilePaper: () => void
   recordValue: () => void
   addTerm: () => void
   addLibrary: () => void
@@ -3747,79 +3768,81 @@ export async function apply(outer: PanelContext): Promise<() => Promise<void>> {
         },
       },
       /**
-       * 一次「探测 → 预填 → 确认」，取代原来的四连 window.prompt。
-       * 探测出的引擎、语言、标题已经填在表单里，用户通常直接点确定就能建好骨架。
+       * 一键初始化：点按钮直接建骨架，不再弹表单问答。
+       * 项目类型由面板顶部赛道决定（没选过赛道时让探测建议说话），
+       * 标题 / 引擎 / 语言由工作区探测推导；探测失败就回退默认值，初始化不因探测挂掉而中断。
+       * 标题、赛事、子问题数要改，去「总览」的「项目设置」。
        */
       startInit: async () => {
         try {
           const projectDir = requireProjectDir(ctx)
-          // 面板顶部选定的赛道存在 localStorage 里：初始化时按它预选 kind，
-          // 没选过则让探测建议说话。面板与 api 分属两处状态，读同一个键即可对齐。
+          runtime.notifyBusy('正在初始化项目…')
+          // 面板顶部选定的赛道存在 localStorage 里：初始化时按它定 kind，
+          // 没选过才让探测建议说话。面板与 api 分属两处状态，读同一个键即可对齐。
           const chosen = readStoredTrack()
-          const kind = chosen === null ? undefined : kindOfTrack(chosen)
-          runtime.notifyBusy('正在探测工作区…')
-          const probe = await call<ProbeRaw>('probe', [projectDir]).catch((error: unknown) => {
-            runtime.notifyError(error)
-            return null
-          })
-          if (probe === null) return
-          const fields: FormField[] = [
-            { name: 'title', label: '项目标题', initial: probe.suggestedTitle, required: true, hint: '探测自正文标题或目录名' },
-            {
-              name: 'kind',
-              label: '项目类型',
-              kind: 'select',
-              // 你在面板顶部选定的赛道优先：显式选过就按它预选，没选过才让探测建议说话。
-              initial: kind ?? probe.kindSuggested,
-              options: [
-                { value: 'contest', label: '数学建模竞赛' },
-                { value: 'paper', label: '科研论文' },
-              ],
-              hint:
-                kind !== undefined
-                  ? '来自面板顶部选定的赛道'
-                  : probe.looksLikeContest
-                    ? '正文里有「问题一 / Problem A」一类线索，默认按竞赛'
-                    : '没找到赛题线索，默认按科研论文',
-            },
-            {
-              name: 'engine',
-              label: '排版引擎',
-              kind: 'select',
-              initial: probe.engine ?? 'typst',
-              options: [
-                { value: 'typst', label: 'Typst（main.typ）' },
-                { value: 'latex', label: 'LaTeX / xelatex（main.tex）' },
-                { value: 'markdown', label: 'Markdown（paper.md）' },
-              ],
-              hint: probe.engine === null ? '没检测到源文件，先用 Typst' : `检测到 ${probe.engine} 系源文件`,
-            },
-            {
-              name: 'language',
-              label: '论文语言',
-              kind: 'select',
-              initial: probe.language,
-              options: [
-                { value: 'zh', label: '中文' },
-                { value: 'en', label: '英文' },
-              ],
-            },
-            { name: 'contest', label: '赛事标识（科研可留空）', placeholder: 'cumcm / mcm-icm' },
-            { name: 'subProblems', label: '子问题数（可留空）', kind: 'number', placeholder: '3' },
-          ]
-          const values = await runtime.ask('初始化项目', fields, '创建骨架')
-          if (values === null) return
+          // 探测是尽力而为：失败不拦截初始化，回退默认值照样建骨架。
+          const probe = await call<ProbeRaw>('probe', [projectDir]).catch(() => null)
           const input: Record<string, unknown> = {
-            kind: values.kind,
-            title: fieldText(values, 'title'),
-            language: values.language,
-            engine: values.engine,
+            kind: chosen === null ? (probe?.kindSuggested ?? 'paper') : kindOfTrack(chosen),
+            title: probe?.suggestedTitle || projectDir.split(/[\\/]/).filter(Boolean).pop() || '未命名项目',
+            language: probe?.language ?? 'zh',
+            engine: probe?.engine ?? 'typst',
           }
-          const contest = fieldText(values, 'contest')
-          const subProblems = Number(fieldText(values, 'subProblems'))
-          if (contest.length > 0) input.contest = contest
-          if (fieldText(values, 'subProblems').length > 0 && Number.isInteger(subProblems) && subProblems >= 1) input.subProblems = subProblems
-          runtime.run(call('init', [projectDir, input]).then(() => runtime.notify('项目骨架已就绪')))
+          runtime.run(
+            call<{ created: string[]; paperMain: string }>('init', [projectDir, input]).then((result) => {
+              runtime.notify(
+                result.created.length > 0
+                  ? `项目骨架已就绪：新建 ${result.created.length} 个文件，主文件 ${result.paperMain}。标题、赛事等可在「总览」的「项目设置」里改`
+                  : '项目已存在，配置已合并；标题、赛事等可在「总览」的「项目设置」里改',
+              )
+            }),
+          )
+        } catch (error) {
+          runtime.notifyError(error)
+        }
+      },
+      /**
+       * 初始化后的配置入口：标题 / 语言 / 赛事 / 子问题数在这里改，重新走 init 合并配置。
+       * init 的幂等语义是骨架只在首次生成，所以引擎与项目类型在初始化后不再改（表单里不出现）。
+       */
+      editProjectSettings: (project: ProjectConfig) => {
+        try {
+          const projectDir = requireProjectDir(ctx)
+          void (async () => {
+            const values = await runtime.ask('项目设置', [
+              { name: 'title', label: '项目标题', initial: project.title ?? '', required: true },
+              {
+                name: 'language',
+                label: '论文语言',
+                kind: 'select',
+                initial: project.language === 'en' ? 'en' : 'zh',
+                options: [
+                  { value: 'zh', label: '中文' },
+                  { value: 'en', label: '英文' },
+                ],
+              },
+              { name: 'contest', label: '赛事标识（可留空）', initial: project.contest ?? '', placeholder: 'cumcm / mcm-icm' },
+              {
+                name: 'subProblems',
+                label: '子问题数（可留空）',
+                kind: 'number',
+                initial: typeof project.subProblems === 'number' ? String(project.subProblems) : '',
+                hint: '留空保持不变；引擎与项目类型在初始化后固定',
+              },
+            ], '保存')
+            if (values === null) return
+            const input: Record<string, unknown> = {
+              kind: project.kind === 'contest' ? 'contest' : 'paper',
+              title: fieldText(values, 'title'),
+              language: values.language,
+            }
+            const contest = fieldText(values, 'contest')
+            const rawSubProblems = fieldText(values, 'subProblems')
+            const subProblems = Number(rawSubProblems)
+            if (contest.length > 0) input.contest = contest
+            if (rawSubProblems.length > 0 && Number.isInteger(subProblems) && subProblems >= 1) input.subProblems = subProblems
+            runtime.run(call('init', [projectDir, input]).then(() => runtime.notify('项目配置已更新')))
+          })()
         } catch (error) {
           runtime.notifyError(error)
         }
@@ -3833,6 +3856,44 @@ export async function apply(outer: PanelContext): Promise<() => Promise<void>> {
             runtime.check(result)
             runtime.notify(`检查完成：${errors} 个错误，${warnings} 个警告`)
           }))
+        } catch (error) {
+          runtime.notifyError(error)
+        }
+      },
+      /**
+       * 编译论文主文件（对齐 MathModelAgent 6verity 的编译硬门禁）。
+       * 报错映射进面板顶部的检查结果区，与 mma_check 的 error 列表同一处展示；
+       * AI 侧的编译走它自己的 bash（guides/workflow.md 的 verify 步骤），这里面向用户复核。
+       */
+      compilePaper: () => {
+        try {
+          const projectDir = requireProjectDir(ctx)
+          runtime.notifyBusy('正在编译论文（最长两分钟）…')
+          void (async () => {
+            const result = await call<CompileReport>('compileCheck', [projectDir])
+            if (result.skipped) {
+              runtime.notify(result.detail ?? 'markdown 引擎没有编译步骤')
+              return
+            }
+            if (result.compiler === null) {
+              runtime.notifyError(new Error(result.detail ?? '未检测到编译器'))
+              return
+            }
+            if (result.ok) {
+              runtime.notify(`编译通过：${result.outputPdf}（${result.seconds}s）`)
+              return
+            }
+            const issues = result.errors.map((error) => ({
+              code: 'COMPILE_ERROR',
+              severity: 'error' as const,
+              ...(error.file === null ? {} : { file: error.file }),
+              ...(error.line === null ? {} : { line: error.line }),
+              message: error.message,
+              hint: '修掉这个编译错误后再点「编译论文」；AI 侧可让它用 bash 编译并逐条修复',
+            }))
+            runtime.check({ issues, summary: { errors: issues.length, warnings: 0, truncated: false } })
+            runtime.notifyError(new Error(`编译失败：${issues.length} 个错误${result.detail === null ? '' : `（${result.detail}）`}`))
+          })().catch((error: unknown) => runtime.notifyError(error))
         } catch (error) {
           runtime.notifyError(error)
         }

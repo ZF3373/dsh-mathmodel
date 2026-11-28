@@ -96,6 +96,8 @@ export const MATHMODEL_REMOTE: TypertRemoteContribution = {
     endpoint('intakeUpload', [projectDir(), input()]),
     endpoint('intakeDelete', [projectDir(), text('path')]),
     endpoint('intakeProbe', [projectDir()]),
+    // 0.19.0：编译论文主文件并解析报错（对齐 MathModelAgent 6verity 的编译硬门禁）
+    endpoint('compileCheck', [projectDir()]),
     // 0.17.0：译文库的文件夹来源（RetainPDF 与本机翻译之外，第三方工具翻好的 PDF）
     endpoint('translationLibrary', [input()]),
     endpoint('translationLibraryAdd', [input()]),

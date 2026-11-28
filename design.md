@@ -125,7 +125,7 @@ core 层    project │ registry │ glossary │ library/* │ translate/* │ 
 | 实验状态 | `src/experiment/state.ts` | `.mma/experiment.json` 读写校验、运行记录构造、`EXPERIMENT_REPORT.md` 渲染 |
 | 科研检查 | `src/research/checks.ts` | `IDEA_THIN` / `NOVELTY_UNCHECKED` / `IDEA_NOT_NOVEL` / `EXPERIMENT_FAILED` / `EXPERIMENT_UNRECORDED` / `REVIEW_ETHICS` |
 | 工具 | `src/tools/*.ts` | 九个工具定义与共享 schema |
-| 宿主 Remote | `src/remote/index.ts` | `MathModelRemote(TypertRemoteService)`；owner 检查、工具复用、40 个文件/生成/研究/实验/收件箱端点 |
+| 宿主 Remote | `src/remote/index.ts` | `MathModelRemote(TypertRemoteService)`；owner 检查、工具复用、44 个文件/生成/研究/实验/收件箱/编译端点 |
 | 文件安全 | `src/remote/files.ts` | 工作区路径/符号链接校验、原子写（文本与二进制）、trash 删除、拒绝覆盖重命名 |
 | 开赛收件箱 | `src/intake/upload.ts` | `problems/` 与 `data/` 的落盘、格式白名单、64MB 上限、同名加序号、只删收件箱内文件 |
 | 环境自检 | `src/intake/probe.ts` | 六项工具链探测（xelatex/typst/pandoc/python/pandas/matplotlib），走宿主 shell，单项失败不牵连整次 |
@@ -133,10 +133,11 @@ core 层    project │ registry │ glossary │ library/* │ translate/* │ 
 | 翻译续写 | `src/remote/translate.ts` | 下一节选择、术语提示、译文段落替换与写回 |
 | 审稿生成 | `src/remote/review.ts` | ensemble 多路 → 元审 → 均值 → 反思；单审退回旧形状；审稿意见转任务清单 |
 | 图表重绘 | `src/remote/figure.ts` | Python 代码生成、shell 审计执行、备份、替换与失败回滚；导出 `runnerSource` |
+| 编译检查 | `src/remote/compile.ts` | 编译器探测、typst/xelatex 编译（xelatex 跑在 paper 目录）、报错解析（导出纯函数供单测）；编译器缺失返回 compiler=null 不抛错 |
 | 想法生成 | `src/remote/ideation.ts` | 代码/文献摘要取材、逐个想法的多轮反思、档案 upsert 与报告落盘 |
 | 新颖性判定 | `src/remote/novelty.ts` | 多轮「检索 → 判定」、命中文献入库、`NOVELTY_REPORT.md` 渲染 |
 | 实验闭环 | `src/remote/experiment.ts` | 规划、改码校验与备份、沙箱执行、`final_info.json` 自动登记、失败回喂与重试闸、报告渲染 |
-| 客户端 Remote | `client/remote.ts` | zod descriptor（55 端点）、`$mount` 调用封装、Remote 错误转换 |
+| 客户端 Remote | `client/remote.ts` | zod descriptor（56 端点）、`$mount` 调用封装、Remote 错误转换 |
 | 格式 | `client/format.ts` | 体积与日期格式化（三处共用，避免再出现 MB 除数写错十倍） |
 | 译文库 | `client/translate-library.tsx` | 三来源（RetainPDF / 本机翻译 / 文件夹）统一列表与筛选；三种阅读器各走各的 |
 | 译文库数据 | `src/paper/library.ts` | 文件夹来源的目录清单落盘（`library.json`）、逐目录扫描与失败隔离 |
@@ -236,6 +237,7 @@ type Issue = {
 | `workflow` | `guides/workflow.md` | 六阶段流程、目录约定、工具使用顺序 |
 | `problem-analysis` | `guides/problem-analysis.md` | 子问题拆解、假设歧义预检、数据理解 |
 | `modeling` | `guides/modeling.md` | 按题型（预测 / 优化 / 评价 / 机理 / 分类决策）的模型选择与公式规范 |
+| `model-selection` | `guides/model-selection.md` | 选型决策树、六类模型防错速查（评价/预测/优化/机理/图论/统计）、高频组合、美赛题型规律 |
 | `coding` | `guides/coding.md` | 代码组织、可复现要求、结果登记时机 |
 | `figure` | `guides/figure.md` | 图类型选择、坐标轴与图例、caption、公式与表格规范 |
 | `result-analysis` | `guides/result-analysis.md` | 灵敏度、误差、约束校验、对比实验 |
@@ -417,7 +419,7 @@ contest 步骤沿用原四阶段产物要求。**科研模板 → 四阶段映�
 ⑦ 回到 ⑤ 直到 error 为 0
 ```
 
-任一阶段可单独使用：只要跑分析、只写论文、只校验都已存在的项目都可以。
+任一阶段可单独使用：只要跑分析、只写论文、只校验都已存在的项目都可以。初始化这一步的常规路径是面板的一键初始化（无问答），`mma_init` 只在用户要 AI 代做时调用。
 
 0.5.0 的流水线形态（`mma_workflow` 启动后）：
 
@@ -704,7 +706,52 @@ dsh --profile __PROFILE__
 
 ## 13. 版本变更记录
 
-### 0.17.0（当前）
+### 0.19.0（当前）
+
+**新增**：对标 [jihe520/MathModelAgent](https://github.com/jihe520/MathModelAgent)（已蒸馏为 skills 驱动）深挖后补齐竞赛线能力。用户的原话是「深入挖掘此项目功能，继续完善插件数模竞赛部分」。
+
+| 变更 | 内容 |
+|---|---|
+| 建模选型知识库 | 新 `guides/model-selection.md` + `mma_guide` 主题 `model-selection`：五大题型识别、选型决策树、评价/预测/优化/机理/图论统计六类防错速查、高频组合、美赛题型规律（取材于其 `_references/math_modeling_norms.md`，按本包 guide 体例改写） |
+| 编译门禁 | 新 `src/remote/compile.ts` + `compileCheck` 端点（第 56 个）：探测 typst/xelatex → 编译主文件 → 报错解析成清单；面板「总览」加「编译论文」按钮，报错进检查结果区。编译器缺失返回 compiler=null 不抛错；xelatex 的 workdir 是 paper 目录（aux 不脏根） |
+| 章节完备性检查 | 新 `src/checks/contest.ts`：`ABSTRACT_MISSING`（error，竞赛缺摘要章节）、`SENSITIVITY_MISSING`（warn，竞赛缺灵敏度/模型检验章节） |
+| 验收报告 | `guides/workflow.md` verify 步骤：编译修到通过 + 写 `reports/VERIFY_REPORT.md`（PASS/FAIL + 检查项表），竞赛四步表的 verify 产物列同步 |
+| guide 补强 | `coding.md` 加编码防错速查；`figure.md` 加非数据图小节（技术路线图/流程图类型与工具选择）；`paper-structure.md` 加赛事章节差异、官方模板用法与美赛专项（25 页、Summary Sheet、AI 声明、评分维度） |
+| 版本 | 0.18.0 → 0.19.0 |
+
+**关键取舍**：
+
+- **赛事模板文件不搬运**。MathModelAgent 仓库没有 LICENSE 文件，README 声明「个人免费使用，请勿商业用途」，把它的 17 套 Typst/LaTeX 模板复制进 MIT 的插件是许可冲突。替代：插件骨架的章节结构本就与 cumcm 对齐；`paper-structure.md` 写清各赛事章节差异与官方模板用法（放进 `paper/`、保留 `sections/` 引入顺序，检查工具不依赖模板内部实现）。
+- **编译不进 `mma_check`**。`mma_check` 的契约是只读不 spawn；编译要起进程，所以做成面板端点（走宿主 shell 服务，与图表重绘同一条通路）。AI 侧的编译由它用 bash 完成——verify 步骤的 guide 写明命令与两遍 xelatex 的原因。面板按钮面向用户复核，报错与 `mma_check` 的清单共用同一处展示区。
+- **编译器缺失是结果不是异常**。没装 typst/xelatex 时返回 `compiler: null` + 指路环境自检的提示，而不是把端点打成内部错误——「没装编译器」是用户能立刻解决的环境问题，不是插件故障。
+- **灵敏度检查是 warn 不是 error**。骨架已生成「模型检验与灵敏度分析」章节，被删或没建才报；个别论文把灵敏度并进结果章节（标题不含关键词）会误报，用 warn + hint 留出解释余地。摘要章节没有这个余地：竞赛评审按摘要给分，缺了是硬伤，报 error。
+- **知识库取材不照搬**。`math_modeling_norms.md` 456 行里长期稳定的部分（决策树、防错、组合）按本包 guide 体例改写成 ~170 行；过程性内容（针对其 skills 的分工说明）不搬。
+
+**验证**：225 用例全绿（新增 13 条：Typst/LaTeX 错误解析、markdown 跳过、主文件缺失、编译器缺失、Typst 成功/失败、xelatex workdir 与成功路径、shell 缺失稳定错误、退出码 0 无产物、摘要/灵敏度两检查的竞赛与科研行为）；`check:built` 一致。
+
+### 0.18.0
+
+**新增**：面板一键初始化，取消问答式初始化。用户的原话是「取消现在的需要对话进行初始化的方式，参考 jihe520/MathModelAgent 此项目」——MathModelAgent 的思路是一键启动、中间不问问题，初始化属于确定性操作，不该让用户把探测已经推出来的值再确认一遍。
+
+| 变更 | 内容 |
+|---|---|
+| 面板一键初始化 | `startInit` 去掉 6 项表单问答：赛道定 kind（没选过赛道才让探测建议说话），`probe` 推标题 / 引擎 / 语言，直接调 `init` 建骨架；结果提示带新建文件数与主文件路径 |
+| 探测降级为尽力而为 | probe 失败不再拦截初始化，回退默认值（标题取目录名、Typst、中文）照样建骨架 |
+| 项目设置入口 | 总览页新增「项目设置」：预填标题 / 语言 / 赛事标识 / 子问题数，提交重新走 `init` 合并配置（骨架不重建）；引擎与项目类型初始化后固定，不进表单 |
+| 空态文案 | 总览 / 流水线 / 研究 / 实验 4 处 no-project 视图改为「一键初始化」说法 |
+| 工具描述 | `mma_init` 的 description 标明常规路径是面板一键初始化、本工具供 AI 代做；execute 一行未改（remote `init` 端点复用同一实现） |
+| 版本 | 0.17.0 → 0.18.0 |
+
+**关键取舍**：
+
+- **取消问答而不是继续预填**。0.7.0 已把四连 `window.prompt` 压成「探测 → 预填 → 一次确认」，但确认本身仍是摩擦：探测出的值大多数时候就是最终值，弹窗只是让用户把同样的值再点一遍。初始化是确定性操作，探测推导 + 默认值足够，剩下的交给事后编辑。
+- **探测降级为尽力而为**。原来 probe 失败就报错返回，初始化被挂起；现在失败也继续建骨架，错误留给 `init` 本身暴露——初始化不该因为一个只读的扫目录调用挂掉。
+- **配置编辑挪到初始化之后**。取消表单不能把赛事 / 子问题数的录入能力一起丢掉，所以总览页补了「项目设置」。它走 `init` 的幂等合并（title/kind/language 覆写、contest/subProblems 合并、骨架只在首次生成），引擎与项目类型不进表单——这两项初始化后改了也不会重建骨架，给入口只会让人以为改成功了。
+- **`mma_init` 工具保留**。它是 remote `init` 端点的后端，也是「用户让 AI 代为初始化」时的合法路径；删掉它等于删掉面板初始化本身。
+
+**验证**：`pnpm typecheck` 与 `pnpm test` 全绿（客户端改动不新增服务端用例；bundle 契约与产物入库断言随 `pnpm test` 重建复核），`check:built` 一致。
+
+### 0.17.0
 
 **新增**：译文库不再只读 RetainPDF。用户的原话是「译文部分不要仅限于 retainpdf」。
 

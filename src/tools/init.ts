@@ -7,14 +7,16 @@ import { requireDir, type ToolOptions } from './shared.js'
 
 /**
  * kind/title/language/engine 全部可选：缺省时由工作区探测推导。
- * 面板的「初始化」因此是一次确认，而不是连答四个问题。
+ * 面板已提供一键初始化（点按钮直接建骨架，无问答），本工具是它的后端，
+ * 供 AI 在用户要求代为初始化时使用；remote 的 init 端点复用同一 execute。
  */
 export function initTool(options: ToolOptions): ToolDefinition {
   return defineTool({
     name: 'mma_init',
     description:
       '初始化一个数学建模竞赛或科研论文项目：创建目录骨架与论文章节文件，并写入 .mma/project.json。' +
-      '开始一个新题目时调用；重复调用是安全的，不覆盖已有文件，只更新配置。' +
+      '常规路径是面板的一键初始化，不用对话；用户要 AI 代为初始化时才调用本工具。' +
+      '重复调用是安全的，不覆盖已有文件，只更新配置。' +
       '四个描述参数都可省略，省略时按目录里已有的正文与文件推断。',
     parameters: {
       projectDir: { type: 'string', required: true, description: '项目根目录的绝对路径' },
