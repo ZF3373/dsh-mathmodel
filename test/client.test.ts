@@ -196,6 +196,9 @@ test('客户端半侧按右栏契约注册：tab 类型、正文、侧栏入口�
     get: (name: string) => {
       if (name === 'remote.mathmodel') return mathmodel
       if (name === 'remote.workspaceFiles') return undefined
+      // 可选的 Remote 命名空间：宿主没装对应实现时不存在，插件必须能降级。
+      // 不把它们列在这里，就等于假设「部署一定带这些能力」——正是要防的那类回归。
+      if (name === 'remote.directoryPicker') return undefined
       throw new Error(`unexpected service lookup: ${name}`)
     },
     effect: (callback: () => unknown, label?: string) => {
@@ -415,4 +418,34 @@ test('pdf.js 资源模块由脚本生成，版本与 devDependency 对齐', asyn
   const lib = asset.PDFJS_LIB as { getDocument?: unknown }
   assert.ok(typeof lib.getDocument === 'function', 'PDFJS_LIB 不是 pdf.js 的导出对象')
   assert.ok(asset.PDFJS_WORKER_GZIP_BASE64.length > 1000, 'worker 资源为空')
+})
+
+/**
+ * 「选择文件夹」必须走 DSH 的 remote.directoryPicker 命名空间。
+ *
+ * 曾经写成 callRemote(ctx.remote, 'directoryPicker.pick')，而 callRemote 是从
+ * gateway.mathmodel[method] 取方法的——那个键永远不存在，于是抛错被吞掉、返回 null，
+ * 表现就是「点了没反应」。这条测试钉住：不许再去 mathmodel 命名空间里找一个带点的名字。
+ */
+test('选择文件夹走 remote.directoryPicker 命名空间，不在 mathmodel 里找带点的方法', () => {
+  const bundle = readFileSync(new URL('../../lib/client.js', import.meta.url), 'utf8')
+  assert.ok(bundle.includes('directoryPicker'), 'bundle 里应当出现 directoryPicker')
+  assert.ok(
+    !/callRemote\([^)]*['"]directoryPicker\.pick['"]/.test(bundle),
+    "'directoryPicker.pick' 不能当成 callRemote 的方法名：它不在 mathmodel 命名空间里，永远解析不到",
+  )
+  // 必须真的去 ctx 上取那个命名空间
+  assert.ok(/remote\.directoryPicker/.test(bundle), '缺 ctx.get("remote.directoryPicker") 这条绑定')
+})
+
+/**
+ * 翻译必须在后台跑、立刻返回：否则一篇论文翻几分钟，Remote 调用期间面板既没有进度
+ * 也不返回，用户只能干等。钉住「发起翻译后立刻能拿到任务记录、进度靠轮询」。
+ */
+test('发起翻译不阻塞：宿主立刻返回任务记录，翻译在后台跑', () => {
+  // 宿主侧在 dist 里，客户端侧在 bundle 里——两侧各自断言，别混在一个文件上找。
+  const host = readFileSync(new URL('../../dist/remote/index.js', import.meta.url), 'utf8')
+  assert.ok(host.includes('runningPapers'), '缺同一文件的并发保护，连点两下会把同一篇翻两遍')
+  const bundle = readFileSync(new URL('../../lib/client.js', import.meta.url), 'utf8')
+  assert.ok(bundle.includes('pendingId'), '缺「后台任务跑完自动打开译文」的接线')
 })

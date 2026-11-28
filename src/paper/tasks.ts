@@ -69,7 +69,10 @@ export function taskIdFor(path: string, bytes: number, modifiedAt: string): stri
 
 async function writeJson(path: string, value: unknown): Promise<void> {
   await mkdir(join(path, '..'), { recursive: true })
-  const temporary = `${path}.${String(process.pid)}.tmp`
+  // 临时名必须唯一：进度回调里的写是不等待的（`void push(...)`），两次连续回调
+  // 若用同一个临时名，先完成的那次 rename 会把文件拿走，后一次 rename 直接 ENOENT。
+  // 这个竞态在开发时看不出来（只在进度刷新密集时冒头），是端到端测试抓到的。
+  const temporary = `${path}.${String(process.pid)}.${randomUUID().slice(0, 8)}.tmp`
   await writeFile(temporary, `${JSON.stringify(value, null, 1)}\n`, 'utf8')
   await rename(temporary, path)
 }
@@ -160,10 +163,19 @@ export async function runPaperTranslation(options: RunOptions): Promise<PaperTas
     targetLanguage: config.targetLanguage,
   }
   const dir = taskDir(home, env, id)
+  // 写盘串行化：进度回调可能同时触发多次 push，并发写同一个文件即使临时名不冲突，
+  // 落地顺序也可能乱掉（较旧的状态覆盖较新的）。串成一条链，后写的自然在后。
+  let writeChain: Promise<void> = Promise.resolve()
   const push = async (patch: Partial<PaperTask>): Promise<PaperTask> => {
     Object.assign(task, patch, { updatedAt: new Date().toISOString() })
-    await writeJson(join(dir, 'task.json'), task)
-    options.onUpdate?.({ ...task })
+    // 快照：await 期间 task 可能被下一次 push 改掉，写进去的必须是这一次的值。
+    const snapshot: PaperTask = { ...task }
+    writeChain = writeChain
+      .then(() => writeJson(join(dir, 'task.json'), snapshot))
+      // 写状态失败不该打断翻译本身：进度少一格比整篇崩掉好。
+      .catch(() => undefined)
+    await writeChain
+    options.onUpdate?.({ ...snapshot })
     return task
   }
 

@@ -11,7 +11,7 @@ import { ensureRetainPdfSideBySide, listRetainPdfLibrary, readRetainPdfFile } fr
 import { DEFAULT_CONFIG, readConfig, writeConfig, type PaperTranslateConfig } from '../paper/config.js'
 import { FolderError, listFolder, resolvePaperFile } from '../paper/folder.js'
 import { probePaddleToken } from '../paper/paddle.js'
-import { deleteTask, listTasks, readResult, readTask, runPaperTranslation } from '../paper/tasks.js'
+import { deleteTask, listTasks, readResult, readTask, runPaperTranslation, taskIdFor } from '../paper/tasks.js'
 import { continueTranslation } from './translate.js'
 import { runReview, reviewFixTasks } from './review.js'
 import { replanFigure } from './figure.js'
@@ -20,6 +20,9 @@ import { checkNovelty, registerPapers, searchLiterature } from './novelty.js'
 import { bindExperiment, experimentBoard, experimentNotes, planExperiments, reopenExperiment, stepExperiment } from './experiment.js'
 
 const NAMESPACE = 'mathmodel'
+
+/** 正在跑的翻译任务（按 taskId）。防止连点两下把同一篇翻两遍。 */
+const runningPapers = new Map<string, Promise<unknown>>()
 
 /** 配置与任务数据落在用户主目录下（见 src/paper/config.ts 的 dataDir）。 */
 function homeDir(): string {
@@ -372,11 +375,14 @@ export class MathModelRemote extends TypertRemoteService {
   }
 
   /**
-   * 发起翻译：OCR → 块级翻译 → 落盘，一路同步跑完再返回。
+   * 发起翻译。**立刻返回任务记录，翻译在后台跑**。
    *
-   * 为什么不做成后台任务 + 轮询：面板发起后要的就是「等一下，然后看到结果」，
-   * 而 Remote 调用本身支持长耗时（宿主侧没有短超时）。中途进度通过 task.json
-   * 落盘，面板可以边刷 `paperTasks` 边看——但即便它不刷，调用返回时也一定能拿到终态。
+   * 为什么不在这个调用里同步等到翻完：一篇 20 页的论文 OCR 加翻译要好几分钟，
+   * 而 Remote 调用在这期间既没有进度也不返回——面板只能干等，用户不知道是否卡住，
+   * 更不知道能不能关掉面板。改成「立刻返回 + 状态落盘」，面板用 paperTasks 轮询进度，
+   * 关掉面板翻译照样继续。
+   *
+   * 并发保护：同一个文件同时只允许一条任务在跑，避免连点两下白烧两遍 token。
    */
   @Remote
   paperTranslate(input: unknown, signal: AbortSignal): Promise<unknown> {
@@ -388,19 +394,30 @@ export class MathModelRemote extends TypertRemoteService {
     return this.fileOperation(async (current) => {
       current.throwIfAborted()
       // 先确认文件本身没问题，避免把错误拖到 OCR 才暴露。
-      await resolvePaperFile(path)
-      const task = await runPaperTranslation({
-        ctx: this.ctx,
-        path,
-        signal: current,
-        currentModel: () => {
-          const service = this.ctx.get('agentDefaultModel') as
-            | { currentSelection?: () => { provider: string; model: string; reasoningEffort?: string } }
-            | undefined
-          return service?.currentSelection?.()
-        },
-      })
-      return task
+      const file = await resolvePaperFile(path)
+      const id = taskIdFor(file.path, file.bytes, file.modifiedAt)
+      const running = runningPapers.get(id)
+      if (running !== undefined) return running
+      const promise = (async () => {
+        try {
+          return await runPaperTranslation({
+            ctx: this.ctx,
+            path: file.path,
+            currentModel: () => {
+              const service = this.ctx.get('agentDefaultModel') as
+                | { currentSelection?: () => { provider: string; model: string; reasoningEffort?: string } }
+                | undefined
+              return service?.currentSelection?.()
+            },
+          })
+        } finally {
+          runningPapers.delete(id)
+        }
+      })()
+      runningPapers.set(id, promise)
+      // 立刻给一条「排队中」的记录，面板马上就能显示进度条。
+      const initial = await readTask(homeDir(), process.env, id)
+      return initial ?? { id, path: file.path, name: file.name, bytes: file.bytes, stage: 'pending', progress: 0, detail: '排队中', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), targetLanguage: 'zh' }
     }, signal)
   }
 

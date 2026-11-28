@@ -82,8 +82,10 @@ export type PaperApi = {
   readResult: (id: string) => Promise<PaperResult | null>
   deleteTask: (id: string) => Promise<void>
   translate: (path: string, signal?: AbortSignal) => Promise<PaperTask>
-  /** 打开系统原生目录选择框；宿主不支持时返回 null。 */
+  /** 打开系统原生目录选择框；宿主不支持或用户取消时返回 null。 */
   pickFolder: () => Promise<string | null>
+  /** 宿主是否提供原生目录选择器；false 时面板给出「手填路径」入口。 */
+  canPickFolder: () => boolean
   readPdf: (path: string) => Promise<Uint8Array | null>
 }
 
@@ -456,9 +458,15 @@ export function PaperPanel({ api }: { api: PaperApi }) {
   const [view, setView] = React.useState<View>({ kind: 'list' })
   const [busy, setBusy] = React.useState(false)
   const [translating, setTranslating] = React.useState<string | null>(null)
+  /** 正在后台跑的任务：用来在轮询到终态时自动打开结果。 */
+  const [pendingId, setPendingId] = React.useState<string | null>(null)
+  const [pendingPath, setPendingPath] = React.useState<string | null>(null)
   const [note, setNote] = React.useState<string | null>(null)
   /** 单个 PDF 预览（未翻译时也能看原文）。 */
   const [preview, setPreview] = React.useState<{ name: string; bytes: Uint8Array } | null>(null)
+  /** 手填路径：宿主没有原生目录选择器时（纯 Web 部署）用这条路径进来。 */
+  const [manualPath, setManualPath] = React.useState('')
+  const [manualOpen, setManualOpen] = React.useState(false)
 
   const refreshTasks = React.useCallback(() => {
     api.listTasks().then(setTasks).catch(() => undefined)
@@ -475,22 +483,61 @@ export function PaperPanel({ api }: { api: PaperApi }) {
     refreshTasks()
   }, [api, refreshTasks])
 
-  // 有任务在跑时轮询一下进度（宿主把状态写进 task.json，这里只读）。
+  // 有任务在跑时轮询进度（宿主把状态写进 task.json，这里只读）。
   React.useEffect(() => {
     if (!tasks.some((task) => task.stage === 'ocr' || task.stage === 'translate' || task.stage === 'pending')) return undefined
     const timer = setTimeout(refreshTasks, 1500)
     return () => clearTimeout(timer)
   }, [tasks, refreshTasks])
 
+  // 后台任务跑完了：自动打开译文，或把失败原因摆出来。
+  React.useEffect(() => {
+    if (pendingId === null) return
+    const task = tasks.find((item) => item.id === pendingId)
+    if (task === undefined) {
+      // 任务记录还没落盘：再等一轮。
+      const timer = setTimeout(refreshTasks, 1200)
+      return () => clearTimeout(timer)
+    }
+    if (task.stage === 'done') {
+      setPendingId(null)
+      setTranslating(null)
+      setPendingPath(null)
+      api.readResult(task.id)
+        .then((result) => { if (result !== null) setView({ kind: 'result', result }) })
+        .catch(() => undefined)
+      return undefined
+    }
+    if (task.stage === 'failed') {
+      setPendingId(null)
+      setTranslating(null)
+      setPendingPath(null)
+      setNote(task.message ?? '翻译失败')
+      return undefined
+    }
+    return undefined
+  }, [pendingId, tasks, api, refreshTasks])
+
   const openFolder = React.useCallback(async (path?: string) => {
     setBusy(true)
     setFolderError(null)
     setNote(null)
     try {
-      const picked = path ?? (await api.pickFolder())
-      if (picked === null) return
+      let picked = path
+      if (picked === undefined) {
+        // 宿主没有原生选择器：不要静默什么都不做，直接摊开手填入口。
+        if (!api.canPickFolder()) {
+          setManualOpen(true)
+          return
+        }
+        const chosen = await api.pickFolder()
+        // 用户点了取消：什么都不做，但也不是错误。
+        if (chosen === null) return
+        picked = chosen
+      }
       const listing = await api.loadFolder(picked)
       setFolder(listing)
+      setManualOpen(false)
       await api.writeConfig({ lastFolder: listing.path }).then(setConfig).catch(() => undefined)
     } catch (error) {
       setFolder(null)
@@ -500,21 +547,35 @@ export function PaperPanel({ api }: { api: PaperApi }) {
     }
   }, [api])
 
+  /**
+   * 发起翻译。
+   *
+   * 宿主那边是「立刻返回 + 后台跑」，所以这里不能等它翻完：发起后把页面切到
+   * 「翻译中」状态，靠 refreshTasks 轮询进度，翻完了再自动打开译文。
+   */
   const startTranslate = React.useCallback(async (path: string) => {
     setTranslating(path)
     setNote(null)
     try {
       const task = await api.translate(path)
       refreshTasks()
+      if (task.stage === 'failed') {
+        setNote(task.message ?? '翻译失败')
+        setTranslating(null)
+        return
+      }
+      // 已经有结果（重翻缓存命中）就直接打开。
       if (task.stage === 'done') {
         const result = await api.readResult(task.id)
         if (result !== null) setView({ kind: 'result', result })
-      } else if (task.stage === 'failed') {
-        setNote(task.message ?? '翻译失败')
+        setTranslating(null)
+        return
       }
+      // 否则交给轮询：下面那个 effect 会在任务结束时自动打开。
+      setPendingId(task.id)
+      setPendingPath(path)
     } catch (error) {
       setNote(error instanceof Error ? error.message : String(error))
-    } finally {
       setTranslating(null)
     }
   }, [api, refreshTasks])
@@ -608,6 +669,43 @@ export function PaperPanel({ api }: { api: PaperApi }) {
         {folderError !== null && (
           <div style={{ fontSize: 11, color: '#c25e5e', marginBottom: 6, lineHeight: 1.5 }}>{folderError}</div>
         )}
+        {manualOpen && (
+          <div style={{ marginBottom: 8 }}>
+            <div style={{ fontSize: 10.5, opacity: 0.65, marginBottom: 3 }}>
+              {api.canPickFolder() ? '直接填文件夹路径：' : '这个环境没有系统目录选择框，请直接填入文件夹的完整路径：'}
+            </div>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <input
+                value={manualPath}
+                onChange={(event) => setManualPath(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && manualPath.trim().length > 0) void openFolder(manualPath.trim())
+                }}
+                placeholder={'例如 D:\\papers 或 /home/me/papers'}
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  boxSizing: 'border-box',
+                  borderRadius: 6,
+                  border: '1px solid rgba(127,127,127,0.4)',
+                  background: 'transparent',
+                  color: 'inherit',
+                  padding: '3px 8px',
+                  fontSize: 11,
+                  outline: 'none',
+                }}
+              />
+              <button
+                type="button"
+                disabled={busy || manualPath.trim().length === 0}
+                onClick={() => void openFolder(manualPath.trim())}
+                style={{ ...buttonStyle(true), opacity: busy || manualPath.trim().length === 0 ? 0.45 : 1 }}
+              >
+                打开
+              </button>
+            </div>
+          </div>
+        )}
         {folder !== null && (
           <div style={{ fontSize: 10, opacity: 0.45, marginBottom: 6, wordBreak: 'break-all' }} title={folder.path}>{folder.path}</div>
         )}
@@ -628,7 +726,9 @@ export function PaperPanel({ api }: { api: PaperApi }) {
           </p>
         )}
         {folder !== null && folder.files.map((file) => {
-          const running = translating === file.path
+          // translating 是「刚点下」的即时反馈，pendingPath 是「后台还在跑」，
+          // 两者都要让按钮保持「翻译中」并禁用。
+          const running = translating === file.path || pendingPath === file.path
           return (
             <div key={file.path} style={{ padding: '6px 0', borderTop: '1px solid rgba(127,127,127,0.12)' }}>
               <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>

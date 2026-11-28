@@ -101,7 +101,13 @@ export type WorkspaceFilesGateway = {
   ) => Promise<{ matches?: Array<{ path?: unknown; name?: unknown; type?: unknown }>; truncated?: boolean }>
 }
 
-type RemoteService = MathModelGateway & { workspaceFiles?: WorkspaceFilesGateway }
+/** DSH 的目录选择 Remote 命名空间（宿主没有桌面实现时不存在）。 */
+type DirectoryPickerGateway = { pick?: (signal: AbortSignal) => Promise<{ ok: boolean; value?: string | null; error?: { message?: string } }> }
+
+type RemoteService = MathModelGateway & {
+  workspaceFiles?: WorkspaceFilesGateway
+  directoryPicker?: DirectoryPickerGateway
+}
 
 /** 已绑定 projectDir 的 Remote 调用；新视图的数据源都用它，免得每处重取工作区。 */
 type MethodCall = <T>(method: string, args: unknown[]) => Promise<T>
@@ -3504,6 +3510,8 @@ function MathModelPanel(props: PanelProps) {
  * 声明进 inject，apply 期才拿得到注册表与导航控制器——本插件现在是右栏 tab，
  * 没有右栏就无处安放，所以宁可不激活也不静默降级成左侧栏面板。
  */
+// remote.directoryPicker 不在必需依赖里：没有它的部署（纯 Web、无桌面选择器）
+// 仍然要能用面板，只是「选择文件夹」退回手填路径。
 export const inject = ['slots', 'sessions', 'workspaces', 'remote', 'remote.workspaceFiles', 'uiWorkspace', 'sidebarRightTabs', 'sidebarRight']
 
 export async function apply(outer: PanelContext): Promise<() => Promise<void>> {
@@ -3527,6 +3535,11 @@ export async function apply(outer: PanelContext): Promise<() => Promise<void>> {
     remote: {
       mathmodel: outer.get('remote.mathmodel') as RemoteService['mathmodel'],
       workspaceFiles: outer.get('remote.workspaceFiles') as RemoteService['workspaceFiles'],
+      // 目录选择是 DSH 的独立 Remote 命名空间（ctx.remote.directoryPicker），
+      // 不属于本插件的 mathmodel 命名空间——早先把它当成 mathmodel 的一个方法去调，
+      // 永远解析不到，pickFolder 只会静默返回 null（点「选择文件夹」没反应）。
+      // 宿主没装桌面目录选择器时这里是 undefined，面板据此退回「手填路径」。
+      directoryPicker: outer.get('remote.directoryPicker') as RemoteService['directoryPicker'],
     },
     uiWorkspace: outer.uiWorkspace,
     sidebarRightTabs: outer.sidebarRightTabs,
@@ -3743,17 +3756,24 @@ export async function apply(outer: PanelContext): Promise<() => Promise<void>> {
           return await callRemote<PaperTask>(ctx.remote, 'paperTranslate', [{ path }], signal)
         },
         /**
-         * 系统原生目录选择。DSH 的 directoryPicker 是 Remote 命名空间，
-         * 宿主没有桌面实现时会拒绝——这时返回 null，让用户手填路径。
+         * 系统原生目录选择。
+         *
+         * 走 DSH 的 `ctx.remote.directoryPicker` 命名空间，不是本插件的 mathmodel。
+         * 宿主没装桌面选择器时该命名空间不存在——这时返回 null，面板据此提示手填路径，
+         * 而不是假装「用户取消了」。
          */
         pickFolder: async () => {
+          const picker = ctx.remote.directoryPicker
+          if (picker?.pick === undefined) return null
           try {
-            const picked = await callRemote<string | null>(ctx.remote, 'directoryPicker.pick', [])
-            return picked ?? null
+            const result = await picker.pick(new AbortController().signal)
+            return result?.ok === true ? (result.value ?? null) : null
           } catch {
             return null
           }
         },
+        /** 宿主有没有可用的原生目录选择器。 */
+        canPickFolder: () => ctx.remote.directoryPicker?.pick !== undefined,
         /** 预览用：读 PDF 字节（走宿主，浏览器里没有直接读盘的能力）。 */
         readPdf: async (path: string) => {
           const explorer = ctx.get('remote.workspaceFiles') as { readBytes?: unknown } | undefined

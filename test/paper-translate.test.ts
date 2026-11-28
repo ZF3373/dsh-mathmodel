@@ -224,3 +224,106 @@ test('parseResult：没有页面数据时报 invalid-response，而不是静默�
   assert.throws(() => parseResult({ dataInfo: { pages: [] } }), (error: unknown) => error instanceof PaddleError && error.code === 'invalid-response')
   assert.throws(() => parseResult(null), (error: unknown) => error instanceof PaddleError && error.code === 'invalid-response')
 })
+
+/**
+ * 任务生命周期的集成验证：配置在**每次发起时重新读**，所以改了配置下一次就生效；
+ * 失败也要落盘成可读的记录，而不是只抛个错就没了。
+ *
+ * 这里故意不配 token——它在真正联网之前就被拦下，所以这条测试不依赖网络，
+ * 但走的是和真实翻译完全相同的建任务 / 写状态 / 收尾路径。
+ */
+test('runPaperTranslation：读当前配置、失败也落盘成可查看的任务记录', async () => {
+  const { mkdtemp, mkdir, writeFile, readFile, rm } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { runPaperTranslation, listTasks, readTask } = await import('../src/paper/tasks.js')
+  const { writeConfig, DEFAULT_CONFIG } = await import('../src/paper/config.js')
+
+  const root = await mkdtemp(join(tmpdir(), 'paper-task-'))
+  const env = { DSH_MATHMODEL_DATA_DIR: join(root, 'data') } as NodeJS.ProcessEnv
+  const home = join(root, 'home')
+  try {
+    const pdf = join(root, 'paper.pdf')
+    await writeFile(pdf, '%PDF-1.4 fake')
+
+    // 没有 token → OCR 在联网前就被拦下，任务应当是 failed 且带可读原因
+    await writeConfig({ ...DEFAULT_CONFIG, paddleToken: '' }, home, env)
+    const task = await runPaperTranslation({
+      ctx: { get: () => undefined } as unknown as Context,
+      path: pdf,
+      home,
+      env,
+      currentModel: () => ({ provider: 'p', model: 'm' }),
+    })
+    assert.equal(task.stage, 'failed')
+    assert.match(task.message ?? '', /token/)
+
+    // 记录真的落盘了，重新列出来能拿到
+    const listed = await listTasks(home, env)
+    assert.equal(listed.length, 1)
+    assert.equal(listed[0]?.stage, 'failed')
+    assert.equal((await readTask(home, env, task.id))?.id, task.id)
+
+    // 同一份 PDF 再跑一次覆盖同一条记录（id 由路径+大小+mtime 决定），不堆同名任务
+    const again = await runPaperTranslation({
+      ctx: { get: () => undefined } as unknown as Context,
+      path: pdf,
+      home,
+      env,
+      currentModel: () => ({ provider: 'p', model: 'm' }),
+    })
+    assert.equal(again.id, task.id)
+    assert.equal((await listTasks(home, env)).length, 1)
+
+    // 配置文件确实在数据目录里
+    const raw = await readFile(join(env.DSH_MATHMODEL_DATA_DIR ?? '', 'paper-translate.json'), 'utf8')
+    assert.ok(raw.includes('paddleToken'))
+    void mkdir
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+/**
+ * 「改了配置就按新配置生效」：同一份 PDF，改完 token 与地址再跑，走的应当是新的分支。
+ *
+ * 用 127.0.0.1:1（本地必然连不上）当 OCR 地址：既能证明配置被重新读取，
+ * 又不依赖外网、不会卡住。
+ */
+test('runPaperTranslation：改配置后下一次就用新配置', async () => {
+  const { mkdtemp, writeFile, rm } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { runPaperTranslation } = await import('../src/paper/tasks.js')
+  const { writeConfig, DEFAULT_CONFIG } = await import('../src/paper/config.js')
+
+  const root = await mkdtemp(join(tmpdir(), 'paper-cfg-'))
+  const env = { DSH_MATHMODEL_DATA_DIR: join(root, 'data') } as NodeJS.ProcessEnv
+  const home = join(root, 'home')
+  try {
+    const pdf = join(root, 'p.pdf')
+    await writeFile(pdf, '%PDF-1.4 fake')
+    const ctx = { get: () => undefined } as unknown as Context
+    const model = () => ({ provider: 'p', model: 'm' })
+
+    // 第一次：没有 token
+    await writeConfig({ ...DEFAULT_CONFIG, paddleToken: '' }, home, env)
+    const first = await runPaperTranslation({ ctx, path: pdf, home, env, currentModel: model })
+    assert.match(first.message ?? '', /token/)
+
+    // 第二次：有 token，但地址指向一个连不上的本地端口
+    await writeConfig(
+      { ...DEFAULT_CONFIG, paddleToken: 'fake-token', paddleBaseUrl: 'http://127.0.0.1:1' },
+      home,
+      env,
+    )
+    const second = await runPaperTranslation({ ctx, path: pdf, home, env, currentModel: model })
+    assert.equal(second.stage, 'failed')
+    assert.ok(
+      !/还没有配置 PaddleOCR token/.test(second.message ?? ''),
+      `仍然在报「没有 token」，说明配置没有被重新读取：${String(second.message)}`,
+    )
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
