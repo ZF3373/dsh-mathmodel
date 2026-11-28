@@ -125,8 +125,10 @@ core 层    project │ registry │ glossary │ library/* │ translate/* │ 
 | 实验状态 | `src/experiment/state.ts` | `.mma/experiment.json` 读写校验、运行记录构造、`EXPERIMENT_REPORT.md` 渲染 |
 | 科研检查 | `src/research/checks.ts` | `IDEA_THIN` / `NOVELTY_UNCHECKED` / `IDEA_NOT_NOVEL` / `EXPERIMENT_FAILED` / `EXPERIMENT_UNRECORDED` / `REVIEW_ETHICS` |
 | 工具 | `src/tools/*.ts` | 九个工具定义与共享 schema |
-| 宿主 Remote | `src/remote/index.ts` | `MathModelRemote(TypertRemoteService)`；owner 检查、工具复用、36 个文件/生成/研究/实验端点 |
-| 文件安全 | `src/remote/files.ts` | 工作区路径/符号链接校验、原子写、trash 删除、拒绝覆盖重命名 |
+| 宿主 Remote | `src/remote/index.ts` | `MathModelRemote(TypertRemoteService)`；owner 检查、工具复用、40 个文件/生成/研究/实验/收件箱端点 |
+| 文件安全 | `src/remote/files.ts` | 工作区路径/符号链接校验、原子写（文本与二进制）、trash 删除、拒绝覆盖重命名 |
+| 开赛收件箱 | `src/intake/upload.ts` | `problems/` 与 `data/` 的落盘、格式白名单、64MB 上限、同名加序号、只删收件箱内文件 |
+| 环境自检 | `src/intake/probe.ts` | 六项工具链探测（xelatex/typst/pandoc/python/pandas/matplotlib），走宿主 shell，单项失败不牵连整次 |
 | 模型生成 | `src/remote/generation.ts` | 当前模型选择、单轮与多轮流式拼接、JSON 围栏/数组/思考段提取、收敛哨兵 |
 | 翻译续写 | `src/remote/translate.ts` | 下一节选择、术语提示、译文段落替换与写回 |
 | 审稿生成 | `src/remote/review.ts` | ensemble 多路 → 元审 → 均值 → 反思；单审退回旧形状；审稿意见转任务清单 |
@@ -134,8 +136,8 @@ core 层    project │ registry │ glossary │ library/* │ translate/* │ 
 | 想法生成 | `src/remote/ideation.ts` | 代码/文献摘要取材、逐个想法的多轮反思、档案 upsert 与报告落盘 |
 | 新颖性判定 | `src/remote/novelty.ts` | 多轮「检索 → 判定」、命中文献入库、`NOVELTY_REPORT.md` 渲染 |
 | 实验闭环 | `src/remote/experiment.ts` | 规划、改码校验与备份、沙箱执行、`final_info.json` 自动登记、失败回喂与重试闸、报告渲染 |
-| 客户端 Remote | `client/remote.ts` | zod descriptor（36 端点）、`$mount` 调用封装、Remote 错误转换 |
-| 桌面面板 | `client/panel.tsx` | 文件 / 流水线 / 研究 / 实验 / 图表库 / 总览六视图；录入走 `askForm` 表单；所有操作直连 Remote，AI 仅辅助 |
+| 客户端 Remote | `client/remote.ts` | zod descriptor（52 端点）、`$mount` 调用封装、Remote 错误转换 |
+| 桌面面板 | `client/panel.tsx` | 文件（含开赛材料收件箱与环境自检）/ 流水线 / 研究 / 实验 / 图表库 / 译文 / 文章 / 总览；录入走 `askForm` 表单；所有操作直连 Remote，AI 仅辅助 |
 
 ## 5. 关键接口
 
@@ -698,6 +700,35 @@ dsh --profile __PROFILE__
 | `settings` 端点的配置覆盖体验 | 半成。17 个字段在 patch 里仍是整体替换，改一个要写全十七个；面板只回读展示，不提供在线改配置 |
 
 ## 13. 版本变更记录
+
+### 0.16.0（当前）
+
+**新增**：「文件」页顶部的**开赛材料收件箱** + **本机环境自检**。用户的原话是「给出上传的接口，不是让你现在做比赛题目，以后有相关比赛再上传能按流程自动出结果」。
+
+**先说清楚为什么没有做「一键出论文」的按钮**：DSH 的 `uiWorkspace.startSession(workspaceId, options)` 只能把提示词**预填进新会话草稿**（`whenDraftExists: 'replace' | 'append' | 'keep'`），没有自动提交的 API。面板能做到「材料备齐 + 参数备齐 + 指令写好」，回车仍要人来按。与其做一个假装自动的按钮，不如把这条边界写在面板与文档里。
+
+| 变更 | 内容 |
+|---|---|
+| 数据面 | `src/intake/upload.ts`：`saveIntake` / `listIntake` / `deleteIntake` / `sanitizeName`；`src/intake/probe.ts`：`probeEnvironment` |
+| 落盘位置 | 赛题 → `problems/`，数据附件 → `data/`（项目根下的两个固定目录，`INTAKE_DIRS` 常量） |
+| 校验 | 格式白名单（赛题 PDF/图片/txt/md/tex/docx/doc/压缩包；数据 CSV/TSV/Excel/JSON/txt/mat/sav/dta/压缩包）、单文件 64MB、base64 合法性、0 字节拒收、Windows 保留名拒收、超长名截断保留扩展名 |
+| 命名 | 同名不覆盖，自动 `A (2).pdf`；名字只取基名，`..\\..\\x` 之类先削成基名再过路径校验 |
+| 删除 | 复用 `deleteWorkspaceFile`：移入 `.mma/trash/`，且只肯删 `problems/` 与 `data/` 下的文件 |
+| 端点 | `intakeFiles` / `intakeUpload` / `intakeDelete` / `intakeProbe` 四个 Remote，descriptor 同步 |
+| 自检 | 六项并行：xelatex / typst / pandoc / python / pandas / matplotlib；走宿主 `shell` 服务；单项超时 8s；任一命令抛错只把该项标失败，不打整次自检 |
+| UI | `IntakeCard`：两个投放框（点击选文件 / 拖拽）、已收材料清单（前 4 条 + 总数）、逐条删除、可折叠的环境自检（默认收起，显示 `n/6 可用`） |
+| 工具面 | **没有新增 agent 工具**，仍是 9 个 `mma_*`。收件箱是面板能力，不是流水线步骤 |
+| 版本 | 0.15.1 → 0.16.0 |
+
+**关键取舍**：
+
+- **收件箱只收不解析**。解析、建模、出图、成文是流水线的事，由 agent 调 `mma_*`。把「上传」和「开跑」耦合成一个按钮，就得在面板里塞一条完整的 agent 循环——那是把工具层搬进 UI，错的地方。
+- **字节走 Remote 的 base64**。右栏是 web 页面，没有本地写盘权限，也没有工作区作用域；`workspaceFiles` 按工作区作用域读盘，而项目目录可能在它之外。所以自己开一个「只写两个收件箱目录」的端点，比放开通用写盘安全。
+- **格式用白名单而不是黑名单**。赛题来路杂，一个 `.exe` 混进 `problems/` 没有任何好处；拒掉时把允许列表回给用户，不是静默失败。
+- **自检在面板里缓存一分钟**。切视图会重挂组件，六次 `spawn` 每次重跑没有必要；但也不能缓存太久——用户可能刚装上 xelatex 就回来点「重新检测」。
+- **自检项只有六项**。lualatex、git、ruamel 这些不探：探得越多越慢，而编排论文真正会卡住的就这几样。
+
+**验证**：202 用例全绿（新增 15 条：名称净化 2、落盘与列表 3、格式与空文件 1、尺寸上限 1、删除与越界 1、空目录 1、端点串联 2、自检 3、contract 1）；`check:built` 干净。
 
 ### 0.11.0
 

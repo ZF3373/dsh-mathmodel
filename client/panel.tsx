@@ -32,6 +32,8 @@ import { PdfReader, type PdfJsLib } from './pdf-reader.js'
 import { PaperPanel, type FolderListing as PaperListing, type PaperApi, type PaperConfig, type PaperTask } from './paper-panel.js'
 // 重新导出：这个页与「译文」页并列，测试与探针需要单独挂载它来验证。 */
 export { PaperPanel }
+/** 渲染验收用：把收件箱卡片单独挂到测试页上，免得为了看它一眼去桩整套 PanelApi。 */
+export { IntakeCard }
 export type { PaperApi as PaperPanelApi, PaperConfig as PaperPanelConfig, PaperTask as PaperPanelTask }
 import { PDFJS_LIB, PDFJS_WORKER_GZIP_BASE64 } from './pdfjs-asset.js'
 
@@ -1182,6 +1184,12 @@ function OverviewPanel({ model, api, track, pipeline }: { model: PanelModel; api
 
 const EXPLORER_WIDTH = 260
 
+/** 收件箱里的一个文件（相对项目根，例如 problems/2024A.pdf）。 */
+type IntakeKind = 'problem' | 'data'
+type IntakeEntry = { kind: IntakeKind; path: string; name: string; bytes: number; modifiedAt: string }
+type ProbeItem = { id: string; label: string; ok: boolean; version: string | null; hint: string }
+type ProbeReport = { shellAvailable: boolean; items: ProbeItem[]; checkedAt: string }
+
 type ExplorerApi = {
   gateway: WorkspaceFilesGateway | undefined
   session: () => string | null
@@ -1195,6 +1203,18 @@ type ExplorerApi = {
   deleteFile: (path: string) => Promise<void>
   renameFile: (from: string, to: string) => Promise<void>
   askAi: (path: string) => void
+  /**
+   * 赛题/数据收件箱与自检。
+   * 全部走宿主 Remote：面板不自己读写盘，也不自己 spawn 进程探测工具链。
+   */
+  intake: {
+    load: (signal?: AbortSignal) => Promise<IntakeEntry[] | null>
+    upload: (kind: IntakeKind, name: string, base64: string) => Promise<IntakeEntry | null>
+    remove: (path: string) => Promise<void>
+    probe: (signal?: AbortSignal) => Promise<ProbeReport | null>
+  }
+  /** 当前会话绑定的项目目录；没有工作时区时为 null，收件箱据此隐藏。 */
+  projectDir: () => string | null
   /** 表单由本实例的 runtime 提供：文件页的「新建 / 重命名」也走面板内表单，不弹 window.prompt。 */
   ask: (title: string, fields: FormField[], submitLabel?: string) => Promise<Record<string, string> | null>
   /** 组件内的失败也要走到本实例的提示条上，而不是发一个全局事件。 */
@@ -1210,7 +1230,8 @@ function bytesLabel(bytes: number | null): string {
   if (bytes === null) return ''
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 102.4) / 10} KB`
-  return `${Math.round(bytes / 10485.76) / 10} MB`
+  // 除数是 1048576/10：写成 10485.76 会把 MB 放大十倍（1.29MB 显示成 12.9MB）。
+  return `${Math.round(bytes / 104857.6) / 10} MB`
 }
 
 function FileIcon({ kind }: { kind: FileKind | 'group' }) {
@@ -1605,6 +1626,262 @@ function useWidth<T extends HTMLElement>(): [React.RefObject<T>, number] {
   return [ref, width]
 }
 
+/** 自检结果在模块里缓存一分钟：切视图会重挂组件，不该每次都 spawn 六个进程。 */
+const probeMemo: { report: ProbeReport | null } = { report: null }
+const PROBE_TTL_MS = 60_000
+
+/** 与宿主 src/intake/upload.ts 的白名单保持一致；选错的文件会被宿主拒掉并回一条明确原因。 */
+const INTAKE_ACCEPT: Record<IntakeKind, string> = {
+  problem: '.pdf,.png,.jpg,.jpeg,.webp,.bmp,.txt,.md,.tex,.docx,.doc,.zip,.rar,.7z',
+  data: '.csv,.tsv,.xlsx,.xls,.json,.txt,.mat,.sav,.dta,.zip,.rar,.7z',
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = ''
+  const chunk = 0x8000
+  for (let index = 0; index < bytes.length; index += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(index, index + chunk))
+  }
+  return btoa(binary)
+}
+
+/**
+ * 开赛材料收件箱：把赛题原文与数据附件拖进项目，顺带报一遍本机工具链。
+ *
+ * 它只做「收」——落盘到 problems/ 与 data/，不解析、不建模。真正的流水线仍由 agent
+ * 调 mma_* 工具跑；这里存在的意义是让用户在同一个面板里把材料备齐，并提前知道
+ * xelatex / matplotlib 有没有装，而不是跑到排版那一步才发现编不出 PDF。
+ */
+function IntakeCard({ api }: { api: ExplorerApi }) {
+  const [entries, setEntries] = React.useState<IntakeEntry[] | null>(null)
+  const [report, setReport] = React.useState<ProbeReport | null>(probeMemo.report)
+  const [probing, setProbing] = React.useState(false)
+  const [uploading, setUploading] = React.useState<IntakeKind | null>(null)
+  const [message, setMessage] = React.useState<string | null>(null)
+  const [hover, setHover] = React.useState<IntakeKind | null>(null)
+  const [collapsed, setCollapsed] = React.useState(false)
+  const [showProbe, setShowProbe] = React.useState(false)
+  const problemInput = React.useRef<HTMLInputElement | null>(null)
+  const dataInput = React.useRef<HTMLInputElement | null>(null)
+  const projectDir = api.projectDir()
+
+  const reload = React.useCallback(() => {
+    if (projectDir === null) {
+      setEntries([])
+      return
+    }
+    let alive = true
+    api.intake
+      .load()
+      .then((next) => alive && setEntries(next ?? []))
+      .catch(() => alive && setEntries([]))
+    return () => {
+      alive = false
+    }
+  }, [api, projectDir])
+
+  React.useEffect(() => reload(), [reload])
+
+  const runProbe = React.useCallback(() => {
+    if (projectDir === null) return
+    setProbing(true)
+    api.intake
+      .probe()
+      .then((next) => {
+        if (next === null) return
+        probeMemo.report = next
+        setReport(next)
+      })
+      .catch((error: unknown) => api.report(error))
+      .finally(() => setProbing(false))
+  }, [api, projectDir])
+
+  // 挂载时只在缓存过期（或从没探过）时才跑，避免每次切到「文件」页都 spawn 六个进程。
+  React.useEffect(() => {
+    if (projectDir === null) return
+    const checkedAt = probeMemo.report === null ? Number.NaN : Date.parse(probeMemo.report.checkedAt)
+    if (Number.isNaN(checkedAt) || Date.now() - checkedAt > PROBE_TTL_MS) runProbe()
+  }, [projectDir, runProbe])
+
+  const upload = React.useCallback(
+    async (kind: IntakeKind, files: FileList | File[] | null) => {
+      const list = files === null ? [] : Array.from(files)
+      if (list.length === 0) return
+      setUploading(kind)
+      setMessage(null)
+      try {
+        for (const file of list) {
+          const bytes = new Uint8Array(await file.arrayBuffer())
+          await api.intake.upload(kind, file.name, bytesToBase64(bytes))
+        }
+        setMessage(`已存入 ${kind === 'problem' ? 'problems' : 'data'}/：${list.map((file) => file.name).join('、')}`)
+        reload()
+      } catch (error) {
+        // 宿主的拒绝原因写在 message 里（格式不支持 / 太大 / 命名非法），就地显示，不再弹全局提示。
+        setMessage(error instanceof Error ? error.message : String(error))
+      } finally {
+        setUploading(null)
+      }
+    },
+    [api, reload],
+  )
+
+  const remove = React.useCallback(
+    async (path: string) => {
+      setMessage(null)
+      try {
+        await api.intake.remove(path)
+        reload()
+      } catch (error) {
+        setMessage(error instanceof Error ? error.message : String(error))
+      }
+    },
+    [api, reload],
+  )
+
+  const problemCount = entries === null ? 0 : entries.filter((entry) => entry.kind === 'problem').length
+  const dataCount = entries === null ? 0 : entries.filter((entry) => entry.kind === 'data').length
+
+  if (projectDir === null) return null
+
+  if (collapsed) {
+    return (
+      <div style={{ padding: '6px 10px', borderBottom: '1px solid rgba(127,127,127,0.2)' }}>
+        <span onClick={() => setCollapsed(false)} style={{ cursor: 'pointer', fontSize: 12, opacity: 0.75 }}>
+          开赛材料（赛题 {problemCount} · 数据 {dataCount}） 展开
+        </span>
+      </div>
+    )
+  }
+
+  const dropZone = (kind: IntakeKind, title: string, hint: string, input: React.RefObject<HTMLInputElement>) => (
+    <div
+      onClick={() => input.current?.click()}
+      onDragOver={(event) => {
+        event.preventDefault()
+        setHover(kind)
+      }}
+      onDragLeave={() => setHover(null)}
+      onDrop={(event) => {
+        event.preventDefault()
+        setHover(null)
+        void upload(kind, event.dataTransfer.files)
+      }}
+      title={`${hint}；支持 ${INTAKE_ACCEPT[kind]}`}
+      style={{
+        flex: 1,
+        minWidth: 0,
+        cursor: 'pointer',
+        border: `1px dashed ${hover === kind ? 'rgba(80,140,255,0.9)' : 'rgba(127,127,127,0.45)'}`,
+        background: hover === kind ? 'rgba(80,140,255,0.1)' : 'transparent',
+        borderRadius: 8,
+        padding: '7px 8px',
+        textAlign: 'center',
+      }}
+    >
+      <div style={{ fontSize: 12 }}>{uploading === kind ? '上传中…' : title}</div>
+      <div style={{ ...mutedStyle, fontSize: 10, marginTop: 2 }}>{hint}</div>
+    </div>
+  )
+
+  const probeRow = (item: ProbeItem) => (
+    <div key={item.id} style={{ display: 'flex', gap: 6, alignItems: 'baseline', fontSize: 11, lineHeight: 1.5 }} title={item.hint}>
+      <span style={{ color: item.ok ? '#2e9e5b' : '#c25e5e', width: 10, flexShrink: 0 }}>{item.ok ? '✓' : '✗'}</span>
+      <span style={{ flexShrink: 0 }}>{item.label}</span>
+      <span style={{ ...mutedStyle, fontSize: 10, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+        {item.ok ? item.version ?? '已安装' : '缺失'}
+      </span>
+    </div>
+  )
+
+  return (
+    <div style={{ padding: '8px 10px', borderBottom: '1px solid rgba(127,127,127,0.2)' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 6 }}>
+        <span style={{ fontSize: 12, fontWeight: 600 }}>开赛材料</span>
+        <span onClick={() => setCollapsed(true)} style={{ ...mutedStyle, fontSize: 10, cursor: 'pointer' }}>
+          收起
+        </span>
+      </div>
+
+      <div style={{ display: 'flex', gap: 6 }}>
+        {dropZone('problem', '上传赛题', 'PDF / 图片 / 题干', problemInput)}
+        {dropZone('data', '上传数据', 'Excel / CSV / 压缩包', dataInput)}
+      </div>
+      <input
+        ref={problemInput}
+        type="file"
+        multiple
+        accept={INTAKE_ACCEPT.problem}
+        style={{ display: 'none' }}
+        onChange={(event) => {
+          void upload('problem', event.target.files)
+          event.target.value = ''
+        }}
+      />
+      <input
+        ref={dataInput}
+        type="file"
+        multiple
+        accept={INTAKE_ACCEPT.data}
+        style={{ display: 'none' }}
+        onChange={(event) => {
+          void upload('data', event.target.files)
+          event.target.value = ''
+        }}
+      />
+
+      {message !== null && (
+        <div style={{ fontSize: 11, marginTop: 6, color: message.startsWith('已存入') ? '#2e9e5b' : '#c25e5e', wordBreak: 'break-all' }}>
+          {message}
+        </div>
+      )}
+
+      {entries !== null && entries.length > 0 && (
+        <div style={{ marginTop: 6 }}>
+          {entries.slice(0, 4).map((entry) => (
+            <div key={entry.path} style={{ display: 'flex', gap: 6, alignItems: 'baseline', fontSize: 11, lineHeight: 1.6 }} title={entry.path}>
+              <span style={{ ...mutedStyle, fontSize: 10, flexShrink: 0 }}>{entry.kind === 'problem' ? '赛题' : '数据'}</span>
+              <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{entry.name}</span>
+              <span style={{ ...mutedStyle, fontSize: 10, flexShrink: 0 }}>{bytesLabel(entry.bytes)}</span>
+              <span
+                onClick={() => void remove(entry.path)}
+                title="删除（进 .mma/trash，可恢复）"
+                style={{ cursor: 'pointer', opacity: 0.5, flexShrink: 0 }}
+              >
+                ✕
+              </span>
+            </div>
+          ))}
+          {entries.length > 4 && (
+            <div style={{ ...mutedStyle, fontSize: 10 }}>还有 {entries.length - 4} 个，去文件树的 problems/ 与 data/ 看</div>
+          )}
+        </div>
+      )}
+      {entries !== null && entries.length === 0 && (
+        <div style={{ ...mutedStyle, fontSize: 10, marginTop: 6 }}>还没有材料。拖文件进上面的框，或点一下选择文件。</div>
+      )}
+
+      <div style={{ display: 'flex', gap: 8, alignItems: 'baseline', marginTop: 8 }}>
+        <span onClick={() => setShowProbe((value) => !value)} style={{ ...mutedStyle, fontSize: 10, cursor: 'pointer' }}>
+          {showProbe ? '▾' : '▸'} 本机环境
+        </span>
+        <span style={{ ...mutedStyle, fontSize: 10 }}>
+          {report === null ? (probing ? '检测中…' : '未检测') : `${report.items.filter((item) => item.ok).length}/${report.items.length} 可用`}
+        </span>
+        <span onClick={runProbe} style={{ ...mutedStyle, fontSize: 10, cursor: probing ? 'default' : 'pointer' }}>
+          {probing ? '检测中…' : '重新检测'}
+        </span>
+      </div>
+      {showProbe && report !== null && (
+        <div style={{ marginTop: 4 }}>
+          {report.items.map(probeRow)}
+          {!report.shellAvailable && <div style={{ ...mutedStyle, fontSize: 10 }}>宿主 shell 不可用，以上结果不可信</div>}
+        </div>
+      )}
+    </div>
+  )
+}
+
 function FileExplorer({ api, projectDirs, onAskAi, revision }: { api: ExplorerApi; projectDirs: Record<string, string> | undefined; onAskAi: (path: string) => void; revision: number }) {
   // 右栏窄到放不下两栏时，列表与预览二选一；宽了就并排——省掉一个「文件树」开关。
   const [boxRef, width] = useWidth<HTMLDivElement>()
@@ -1728,6 +2005,7 @@ function FileExplorer({ api, projectDirs, onAskAi, revision }: { api: ExplorerAp
       minHeight: 0,
       minWidth: 0,
     }}>
+      <IntakeCard api={api} />
       <div style={{ padding: '8px 10px' }}>
         <input
           value={query}
@@ -3670,6 +3948,32 @@ export async function apply(outer: PanelContext): Promise<() => Promise<void>> {
               : `请解释工作区文件「${path}」的内容、作用与可改进点，只给建议，不要修改文件。`
         ctx.uiWorkspace.startSession(undefined, { prompt: task, whenDraftExists: 'append' })
       },
+      intake: {
+        load: async (signal?: AbortSignal) => {
+          const projectDir = projectDirOf(ctx)
+          // 没有项目就是空收件箱，不把「还没建项目」做成错误弹窗。
+          if (projectDir === null) return []
+          const result = await callRemote<{ entries: IntakeEntry[] }>(ctx.remote, 'intakeFiles', [projectDir], signal)
+          return result.entries
+        },
+        upload: async (kind: IntakeKind, name: string, base64: string) => {
+          const projectDir = requireProjectDir(ctx)
+          const entry = await callRemote<IntakeEntry>(ctx.remote, 'intakeUpload', [projectDir, { kind, name, base64 }])
+          runtime.bump()
+          return entry
+        },
+        remove: async (path: string) => {
+          const projectDir = requireProjectDir(ctx)
+          await callRemote(ctx.remote, 'intakeDelete', [projectDir, path])
+          runtime.bump()
+        },
+        probe: async (signal?: AbortSignal) => {
+          const projectDir = projectDirOf(ctx)
+          if (projectDir === null) return null
+          return await callRemote<ProbeReport>(ctx.remote, 'intakeProbe', [projectDir], signal)
+        },
+      },
+      projectDir: () => projectDirOf(ctx),
       ask: runtime.ask,
       report: runtime.notifyError,
     }

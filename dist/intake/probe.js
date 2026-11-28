@@ -1,0 +1,43 @@
+const PROBES = [
+    { id: 'xelatex', label: 'xelatex', command: 'xelatex --version', hint: '论文 PDF 编译（LaTeX 引擎）' },
+    { id: 'typst', label: 'typst', command: 'typst --version', hint: '论文 PDF 编译（Typst 引擎）' },
+    { id: 'pandoc', label: 'pandoc', command: 'pandoc --version', hint: '格式转换（Word / Markdown / LaTeX）' },
+    { id: 'python', label: 'python', command: 'python -c "import sys; print(sys.version.split()[0])"', hint: '求解代码与绘图' },
+    { id: 'pandas', label: 'pandas', command: 'python -c "import pandas; print(pandas.__version__)"', hint: 'Excel / CSV 数据读取' },
+    { id: 'matplotlib', label: 'matplotlib', command: 'python -c "import matplotlib; print(matplotlib.__version__)"', hint: '数据图与图表重绘' },
+];
+function firstLine(text) {
+    const line = (text ?? '').split(/\r?\n/).find((row) => row.trim().length > 0) ?? '';
+    return line.trim().slice(0, 80);
+}
+async function runProbe(shell, probe, workdir, signal) {
+    const base = { id: probe.id, label: probe.label, hint: probe.hint };
+    try {
+        const spec = shell.resolve({ command: probe.command, workdir, timeoutMs: 8000, ...(signal === undefined ? {} : { signal }) });
+        const result = await (await shell.execute(spec)).result();
+        if (result.exitCode !== 0) {
+            const detail = firstLine(result.stderr?.text);
+            return { ...base, ok: false, version: null, hint: `${probe.hint}；未通过：${detail.length > 0 ? detail : `退出码 ${String(result.exitCode)}`}` };
+        }
+        const version = firstLine(result.stdout?.text);
+        return { ...base, ok: true, version: version.length > 0 ? version : null };
+    }
+    catch (error) {
+        // 探测本身失败（超时、命令不存在被 shell 拒）也算「没这一项」，不该把整个自检打成错误。
+        return { ...base, ok: false, version: null, hint: `${probe.hint}；探测失败：${error instanceof Error ? error.message : String(error)}` };
+    }
+}
+/** 六项并行探，最坏等一个超时；宿主没有 shell 服务时如实返回 shellAvailable=false。 */
+export async function probeEnvironment(ctx, workdir, signal) {
+    const checkedAt = new Date().toISOString();
+    const shell = ctx.get('shell');
+    if (shell === undefined) {
+        return {
+            shellAvailable: false,
+            checkedAt,
+            items: PROBES.map((probe) => ({ id: probe.id, label: probe.label, ok: false, version: null, hint: `${probe.hint}；宿主 shell 服务不可用，无法探测` })),
+        };
+    }
+    const items = await Promise.all(PROBES.map((probe) => runProbe(shell, probe, workdir, signal)));
+    return { shellAvailable: true, items, checkedAt };
+}

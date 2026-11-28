@@ -52,10 +52,24 @@
 │   └── registry.json              结果登记表，论文数值的唯一事实来源
 ├── figures/                       论文用图，矢量 PDF 优先
 ├── library/                       文献库：PDF 与 papers.json（mma_library 维护）
+├── problems/                      赛题原文（面板「文件」页上传，未解析的原始材料）
+├── data/                          数据附件（同上：Excel / CSV / 压缩包）
 └── paper/                         论文源文件
     ├── main.typ | main.tex | paper.md
     └── sections/
 ```
+
+## 开赛材料从哪来
+
+用户通过右栏面板「文件」页顶部的**开赛材料**收件箱把赛题与数据拖进项目：赛题进 `problems/`，数据附件进 `data/`。这一层只负责收文件（格式白名单、64MB 上限、同名自动加序号、删除进 `.mma/trash`），**不做解析**——解析、建模、出图、成文仍是 agent 调 `mma_*` 工具按流水线做。
+
+所以接手一次比赛时的固定动作：
+
+1. 先看 `problems/` 与 `data/` 里有什么（面板收件箱也列了同样的清单）。两个目录都空，就先向用户要材料，不要凭空开始。
+2. 赛题是 PDF/图片时，排版结构（题号、附件表、数据说明）就读文件本身；数据附件先看清楚列名与量纲，再决定建模路线。
+3. 材料齐了才 `mma_init`（或对已有项目补骨架），然后 `mma_workflow(action="start", template="contest")`。
+
+面板顶部的**本机环境**自检报告 xelatex / typst / pandoc / python / pandas / matplotlib 是否可用。缺 xelatex 且缺 typst 就意味着最后交不出 PDF——在建模之前就让用户知道，别等到排版那一步。
 
 ## 工具使用顺序
 

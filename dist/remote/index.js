@@ -51,6 +51,8 @@ import { replanFigure } from './figure.js';
 import { generateIdeas, readIdeaBoard, refineIdea, removeIdea } from './ideation.js';
 import { checkNovelty, registerPapers, searchLiterature } from './novelty.js';
 import { bindExperiment, experimentBoard, experimentNotes, planExperiments, reopenExperiment, stepExperiment } from './experiment.js';
+import { deleteIntake, IntakeError, listIntake, saveIntake } from '../intake/upload.js';
+import { probeEnvironment } from '../intake/probe.js';
 const NAMESPACE = 'mathmodel';
 /** 正在跑的翻译任务（按 taskId）。防止连点两下把同一篇翻两遍。 */
 const runningPapers = new Map();
@@ -83,6 +85,13 @@ function remoteError(error) {
         return new RemoteError('mathmodel/failed', error.message, { code: error.code });
     }
     return new RemoteError('mathmodel/internal', error instanceof Error ? error.message : String(error), {});
+}
+/** 收件箱的拒绝原因要能被面板区分（格式不支持 / 太大 / 命名非法），所以带 code 出去。 */
+function intakeRemoteError(error) {
+    if (error instanceof IntakeError) {
+        return new RemoteError('mathmodel/failed', error.message, { code: `INTAKE_${error.code.toUpperCase().replace(/-/g, '_')}` });
+    }
+    return remoteError(error);
 }
 let MathModelRemote = (() => {
     let _classSuper = TypertRemoteService;
@@ -119,6 +128,10 @@ let MathModelRemote = (() => {
     let _createFile_decorators;
     let _deleteFile_decorators;
     let _renameFile_decorators;
+    let _intakeFiles_decorators;
+    let _intakeUpload_decorators;
+    let _intakeDelete_decorators;
+    let _intakeProbe_decorators;
     let _probe_decorators;
     let _settings_decorators;
     let _ideaBoard_decorators;
@@ -170,6 +183,10 @@ let MathModelRemote = (() => {
             _createFile_decorators = [Remote];
             _deleteFile_decorators = [Remote];
             _renameFile_decorators = [Remote];
+            _intakeFiles_decorators = [Remote];
+            _intakeUpload_decorators = [Remote];
+            _intakeDelete_decorators = [Remote];
+            _intakeProbe_decorators = [Remote];
             _probe_decorators = [Remote];
             _settings_decorators = [Remote];
             _ideaBoard_decorators = [Remote];
@@ -218,6 +235,10 @@ let MathModelRemote = (() => {
             __esDecorate(this, null, _createFile_decorators, { kind: "method", name: "createFile", static: false, private: false, access: { has: obj => "createFile" in obj, get: obj => obj.createFile }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _deleteFile_decorators, { kind: "method", name: "deleteFile", static: false, private: false, access: { has: obj => "deleteFile" in obj, get: obj => obj.deleteFile }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _renameFile_decorators, { kind: "method", name: "renameFile", static: false, private: false, access: { has: obj => "renameFile" in obj, get: obj => obj.renameFile }, metadata: _metadata }, null, _instanceExtraInitializers);
+            __esDecorate(this, null, _intakeFiles_decorators, { kind: "method", name: "intakeFiles", static: false, private: false, access: { has: obj => "intakeFiles" in obj, get: obj => obj.intakeFiles }, metadata: _metadata }, null, _instanceExtraInitializers);
+            __esDecorate(this, null, _intakeUpload_decorators, { kind: "method", name: "intakeUpload", static: false, private: false, access: { has: obj => "intakeUpload" in obj, get: obj => obj.intakeUpload }, metadata: _metadata }, null, _instanceExtraInitializers);
+            __esDecorate(this, null, _intakeDelete_decorators, { kind: "method", name: "intakeDelete", static: false, private: false, access: { has: obj => "intakeDelete" in obj, get: obj => obj.intakeDelete }, metadata: _metadata }, null, _instanceExtraInitializers);
+            __esDecorate(this, null, _intakeProbe_decorators, { kind: "method", name: "intakeProbe", static: false, private: false, access: { has: obj => "intakeProbe" in obj, get: obj => obj.intakeProbe }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _probe_decorators, { kind: "method", name: "probe", static: false, private: false, access: { has: obj => "probe" in obj, get: obj => obj.probe }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _settings_decorators, { kind: "method", name: "settings", static: false, private: false, access: { has: obj => "settings" in obj, get: obj => obj.settings }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _ideaBoard_decorators, { kind: "method", name: "ideaBoard", static: false, private: false, access: { has: obj => "ideaBoard" in obj, get: obj => obj.ideaBoard }, metadata: _metadata }, null, _instanceExtraInitializers);
@@ -555,6 +576,45 @@ let MathModelRemote = (() => {
         }
         renameFile(projectDir, from, to, signal) {
             return this.fileOperation((current) => renameWorkspaceFile(projectDir, from, to, current), signal);
+        }
+        /**
+         * 赛题/数据收件箱：列出 projects 里的 problems/ 与 data/。
+         * 只读，未初始化或目录不存在都返回空列表，不抛错。
+         */
+        intakeFiles(projectDir, signal) {
+            return this.fileOperation((current) => listIntake(projectDir, current), signal);
+        }
+        /** 上传一个赛题或数据文件。字节以 base64 走线，落盘后回传相对路径。 */
+        intakeUpload(projectDir, input, signal) {
+            const options = objectInput(input);
+            return this.fileOperation(async (current) => {
+                current.throwIfAborted();
+                try {
+                    return await saveIntake(projectDir, { kind: options.kind, name: options.name, base64: options.base64 }, current);
+                }
+                catch (error) {
+                    throw intakeRemoteError(error);
+                }
+            }, signal);
+        }
+        /** 删收件箱里的文件（进 .mma/trash，可恢复）；problems/ 与 data/ 之外一律拒。 */
+        intakeDelete(projectDir, path, signal) {
+            if (typeof path !== 'string' || path.trim().length === 0) {
+                throw new RemoteError('mathmodel/invalid-args', 'path 必须是字符串', { violations: ['path 必须是字符串'] });
+            }
+            return this.fileOperation(async (current) => {
+                current.throwIfAborted();
+                try {
+                    return await deleteIntake(projectDir, path, current);
+                }
+                catch (error) {
+                    throw intakeRemoteError(error);
+                }
+            }, signal);
+        }
+        /** 本机工具链自检：xelatex / typst / pandoc / python / pandas / matplotlib。 */
+        intakeProbe(projectDir, signal) {
+            return this.fileOperation((current) => probeEnvironment(this.ctx, projectDir, current), signal);
         }
         /** 初始化前就能调：探测工作区形态，面板据此把初始化变成一次确认。 */
         probe(projectDir, signal) {

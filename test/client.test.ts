@@ -125,6 +125,7 @@ test('client descriptor 覆盖全部面板端点', async () => {
     'translateWorkspace', 'translateContinue', 'figureReplan',
     'readText', 'writeText', 'createFile', 'deleteFile', 'renameFile',
     'retainPdfLibrary', 'retainPdfFile', 'retainPdfSideBySide',
+    'intakeFiles', 'intakeUpload', 'intakeDelete', 'intakeProbe',
   ]) {
     assert.ok(methods.includes(required), `descriptor 缺端点 ${required}`)
   }
@@ -448,4 +449,21 @@ test('发起翻译不阻塞：宿主立刻返回任务记录，翻译在后台�
   assert.ok(host.includes('runningPapers'), '缺同一文件的并发保护，连点两下会把同一篇翻两遍')
   const bundle = readFileSync(new URL('../../lib/client.js', import.meta.url), 'utf8')
   assert.ok(bundle.includes('pendingId'), '缺「后台任务跑完自动打开译文」的接线')
+})
+
+/**
+ * 「文件」页顶部的开赛材料收件箱：上传必须过宿主 Remote。
+ * 浏览器不能自己写盘（右栏页面没有权限、也没有工作区作用域），客户端也不许 require node:fs。
+ */
+test('收件箱走 Remote 端点，客户端不直接摸文件系统', () => {
+  const host = readFileSync(new URL('../../dist/remote/index.js', import.meta.url), 'utf8')
+  assert.ok(host.includes('intakeUpload'), '宿主缺 intakeUpload 端点')
+  assert.ok(host.includes('problems'), '收件箱目录名没进宿主代码')
+  assert.ok(host.includes('INTAKE_'), '收件箱的拒绝原因没带 code 出去，面板没法区分是格式还是太大')
+
+  const bundle = readFileSync(new URL('../../lib/client.js', import.meta.url), 'utf8')
+  assert.ok(bundle.includes("'intakeUpload'"), 'bundle 缺上传端点调用')
+  assert.ok(bundle.includes('开赛材料'), 'bundle 缺收件箱 UI')
+  assert.ok(bundle.includes('本机环境'), 'bundle 缺环境自检区块')
+  assert.ok(!/require\(\s*['"]node:fs/.test(bundle), '客户端不能直接 require node:fs')
 })

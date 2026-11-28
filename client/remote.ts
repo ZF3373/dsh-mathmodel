@@ -91,6 +91,11 @@ export const MATHMODEL_REMOTE: TypertRemoteContribution = {
     endpoint('paperDelete', [input()]),
     endpoint('paperTranslate', [input()]),
     endpoint('paperPdfFile', [input()]),
+    // 0.16.0：赛题/数据收件箱 + 本机环境自检（「文件」页顶部的上传条）
+    endpoint('intakeFiles', [projectDir()]),
+    endpoint('intakeUpload', [projectDir(), input()]),
+    endpoint('intakeDelete', [projectDir(), text('path')]),
+    endpoint('intakeProbe', [projectDir()]),
   ],
 }
 

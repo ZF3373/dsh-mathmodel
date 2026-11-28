@@ -18,6 +18,8 @@ import { replanFigure } from './figure.js'
 import { generateIdeas, readIdeaBoard, refineIdea, removeIdea } from './ideation.js'
 import { checkNovelty, registerPapers, searchLiterature } from './novelty.js'
 import { bindExperiment, experimentBoard, experimentNotes, planExperiments, reopenExperiment, stepExperiment } from './experiment.js'
+import { deleteIntake, IntakeError, listIntake, saveIntake } from '../intake/upload.js'
+import { probeEnvironment } from '../intake/probe.js'
 
 const NAMESPACE = 'mathmodel'
 
@@ -66,6 +68,14 @@ function remoteError(error: unknown): RemoteError {
     return new RemoteError('mathmodel/failed', error.message, { code: error.code })
   }
   return new RemoteError('mathmodel/internal', error instanceof Error ? error.message : String(error), {})
+}
+
+/** 收件箱的拒绝原因要能被面板区分（格式不支持 / 太大 / 命名非法），所以带 code 出去。 */
+function intakeRemoteError(error: unknown): RemoteError {
+  if (error instanceof IntakeError) {
+    return new RemoteError('mathmodel/failed', error.message, { code: `INTAKE_${error.code.toUpperCase().replace(/-/g, '_')}` })
+  }
+  return remoteError(error)
 }
 
 export class MathModelRemote extends TypertRemoteService {
@@ -443,6 +453,51 @@ export class MathModelRemote extends TypertRemoteService {
   @Remote
   renameFile(projectDir: string, from: string, to: string, signal: AbortSignal): Promise<unknown> {
     return this.fileOperation((current) => renameWorkspaceFile(projectDir, from, to, current), signal)
+  }
+
+  /**
+   * 赛题/数据收件箱：列出 projects 里的 problems/ 与 data/。
+   * 只读，未初始化或目录不存在都返回空列表，不抛错。
+   */
+  @Remote
+  intakeFiles(projectDir: string, signal: AbortSignal): Promise<unknown> {
+    return this.fileOperation((current) => listIntake(projectDir, current), signal)
+  }
+
+  /** 上传一个赛题或数据文件。字节以 base64 走线，落盘后回传相对路径。 */
+  @Remote
+  intakeUpload(projectDir: string, input: unknown, signal: AbortSignal): Promise<unknown> {
+    const options = objectInput(input)
+    return this.fileOperation(async (current) => {
+      current.throwIfAborted()
+      try {
+        return await saveIntake(projectDir, { kind: options.kind, name: options.name, base64: options.base64 }, current)
+      } catch (error) {
+        throw intakeRemoteError(error)
+      }
+    }, signal)
+  }
+
+  /** 删收件箱里的文件（进 .mma/trash，可恢复）；problems/ 与 data/ 之外一律拒。 */
+  @Remote
+  intakeDelete(projectDir: string, path: string, signal: AbortSignal): Promise<unknown> {
+    if (typeof path !== 'string' || path.trim().length === 0) {
+      throw new RemoteError('mathmodel/invalid-args', 'path 必须是字符串', { violations: ['path 必须是字符串'] })
+    }
+    return this.fileOperation(async (current) => {
+      current.throwIfAborted()
+      try {
+        return await deleteIntake(projectDir, path, current)
+      } catch (error) {
+        throw intakeRemoteError(error)
+      }
+    }, signal)
+  }
+
+  /** 本机工具链自检：xelatex / typst / pandoc / python / pandas / matplotlib。 */
+  @Remote
+  intakeProbe(projectDir: string, signal: AbortSignal): Promise<unknown> {
+    return this.fileOperation((current) => probeEnvironment(this.ctx, projectDir, current), signal)
   }
 
   /** 初始化前就能调：探测工作区形态，面板据此把初始化变成一次确认。 */
