@@ -215,13 +215,13 @@ function TaskRow({ task, onOpen, onDelete }: { task: PaperTask; onOpen: () => vo
 }
 
 /** 翻译结果阅读态：一页一页往下排，公式原样、文字译文。 */
-function ResultView({ result, onBack }: { result: PaperResult; onBack: () => void }) {
+export function ResultView({ result, onBack, backLabel = '文章' }: { result: PaperResult; onBack: () => void; backLabel?: string }) {
   const { task, pages } = result
   return (
     <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '8px 12px 6px', flexShrink: 0, minWidth: 0 }}>
         <span onClick={onBack} style={{ cursor: 'pointer', opacity: 0.75, fontSize: 11.5, whiteSpace: 'nowrap' }}>
-          ‹ 文章
+          ‹ {backLabel}
         </span>
         <span
           style={{ flex: 1, minWidth: 0, fontSize: 12.5, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}

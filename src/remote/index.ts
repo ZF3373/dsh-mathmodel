@@ -12,6 +12,7 @@ import { DEFAULT_CONFIG, readConfig, writeConfig, type PaperTranslateConfig } fr
 import { FolderError, listFolder, resolvePaperFile } from '../paper/folder.js'
 import { probePaddleToken } from '../paper/paddle.js'
 import { deleteTask, listTasks, readResult, readTask, runPaperTranslation, taskIdFor } from '../paper/tasks.js'
+import { addFolder, readLibrary, removeFolder } from '../paper/library.js'
 import { continueTranslation } from './translate.js'
 import { runReview, reviewFixTasks } from './review.js'
 import { replanFigure } from './figure.js'
@@ -428,6 +429,58 @@ export class MathModelRemote extends TypertRemoteService {
       // 立刻给一条「排队中」的记录，面板马上就能显示进度条。
       const initial = await readTask(homeDir(), process.env, id)
       return initial ?? { id, path: file.path, name: file.name, bytes: file.bytes, stage: 'pending', progress: 0, detail: '排队中', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), targetLanguage: 'zh' }
+    }, signal)
+  }
+
+  /**
+   * 译文库的「文件夹」来源：已添加目录 + 扫出来的 PDF。
+   *
+   * 译文库原先只读 RetainPDF 一处产物；用别的工具翻好的 PDF 往往躺在任意目录里，
+   * 这条端点让那些成品也能进同一个库。单个目录扫不动只记进 problems，不影响其它来源。
+   */
+  @Remote
+  translationLibrary(input: unknown, signal: AbortSignal): Promise<unknown> {
+    void input
+    return this.fileOperation(async (current) => {
+      current.throwIfAborted()
+      try {
+        return await readLibrary(homeDir(), process.env)
+      } catch (error) {
+        throw intakeRemoteError(error)
+      }
+    }, signal)
+  }
+
+  /** 把一个目录加进译文库（幂等）。校验完顺手把整份清单回给面板，省一次往返。 */
+  @Remote
+  translationLibraryAdd(input: unknown, signal: AbortSignal): Promise<unknown> {
+    const options = objectInput(input)
+    const folder = options.path
+    if (typeof folder !== 'string') {
+      throw new RemoteError('mathmodel/invalid-args', 'path 必须是字符串', { violations: ['path 必须是字符串'] })
+    }
+    return this.fileOperation(async (current) => {
+      current.throwIfAborted()
+      try {
+        await addFolder(folder, homeDir(), process.env)
+        return await readLibrary(homeDir(), process.env)
+      } catch (error) {
+        throw intakeRemoteError(error)
+      }
+    }, signal)
+  }
+
+  @Remote
+  translationLibraryRemove(input: unknown, signal: AbortSignal): Promise<unknown> {
+    const options = objectInput(input)
+    const folder = options.path
+    if (typeof folder !== 'string') {
+      throw new RemoteError('mathmodel/invalid-args', 'path 必须是字符串', { violations: ['path 必须是字符串'] })
+    }
+    return this.fileOperation(async (current) => {
+      current.throwIfAborted()
+      await removeFolder(folder, homeDir(), process.env)
+      return await readLibrary(homeDir(), process.env)
     }, signal)
   }
 

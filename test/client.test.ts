@@ -126,6 +126,7 @@ test('client descriptor 覆盖全部面板端点', async () => {
     'readText', 'writeText', 'createFile', 'deleteFile', 'renameFile',
     'retainPdfLibrary', 'retainPdfFile', 'retainPdfSideBySide',
     'intakeFiles', 'intakeUpload', 'intakeDelete', 'intakeProbe',
+    'translationLibrary', 'translationLibraryAdd', 'translationLibraryRemove',
   ]) {
     assert.ok(methods.includes(required), `descriptor 缺端点 ${required}`)
   }
@@ -419,6 +420,23 @@ test('pdf.js 资源模块由脚本生成，版本与 devDependency 对齐', asyn
   const lib = asset.PDFJS_LIB as { getDocument?: unknown }
   assert.ok(typeof lib.getDocument === 'function', 'PDFJS_LIB 不是 pdf.js 的导出对象')
   assert.ok(asset.PDFJS_WORKER_GZIP_BASE64.length > 1000, 'worker 资源为空')
+})
+
+/**
+ * 译文库不再只认 RetainPDF：三类来源（RetainPDF / 本机翻译 / 文件夹）合并在列表层，
+ * 数据层各走各的。这条钉住「三路都在、且不是把 PDF 硬塞进块级模型」。
+ */
+test('译文库合并三类来源：RetainPDF、本机翻译、任意文件夹', () => {
+  const bundle = readFileSync(new URL('../../lib/client.js', import.meta.url), 'utf8')
+  assert.ok(bundle.includes('译文库'), 'bundle 缺译文库标题')
+  assert.ok(bundle.includes('本机翻译'), 'bundle 缺「本机翻译」来源')
+  assert.ok(bundle.includes("'translationLibrary'"), 'bundle 缺文件夹来源的端点调用')
+  assert.ok(bundle.includes('addFolder') || bundle.includes('＋ 添加目录'), 'bundle 缺添加目录入口')
+  // 三类来源的渲染器必须都在：块级结果、RetainPDF 三栏、自绘 PDF。
+  assert.ok(bundle.includes('readResult'), '缺本机翻译结果的读取（块级阅读器）')
+  assert.ok(bundle.includes('readSideBySide'), '缺 RetainPDF 的左右对照')
+  // 译文库的阅读器仍然不许用 <embed>（Chromium 会给它套一圈自己的外壳）。
+  assert.ok(!bundle.includes("createElement('embed')"), '译文库不许回退到 <embed>')
 })
 
 /**

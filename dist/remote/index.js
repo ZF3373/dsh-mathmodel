@@ -45,6 +45,7 @@ import { readConfig, writeConfig } from '../paper/config.js';
 import { FolderError, listFolder, resolvePaperFile } from '../paper/folder.js';
 import { probePaddleToken } from '../paper/paddle.js';
 import { deleteTask, listTasks, readResult, readTask, runPaperTranslation, taskIdFor } from '../paper/tasks.js';
+import { addFolder, readLibrary, removeFolder } from '../paper/library.js';
 import { continueTranslation } from './translate.js';
 import { runReview, reviewFixTasks } from './review.js';
 import { replanFigure } from './figure.js';
@@ -123,6 +124,9 @@ let MathModelRemote = (() => {
     let _paperResult_decorators;
     let _paperDelete_decorators;
     let _paperTranslate_decorators;
+    let _translationLibrary_decorators;
+    let _translationLibraryAdd_decorators;
+    let _translationLibraryRemove_decorators;
     let _readText_decorators;
     let _writeText_decorators;
     let _createFile_decorators;
@@ -178,6 +182,9 @@ let MathModelRemote = (() => {
             _paperResult_decorators = [Remote];
             _paperDelete_decorators = [Remote];
             _paperTranslate_decorators = [Remote];
+            _translationLibrary_decorators = [Remote];
+            _translationLibraryAdd_decorators = [Remote];
+            _translationLibraryRemove_decorators = [Remote];
             _readText_decorators = [Remote];
             _writeText_decorators = [Remote];
             _createFile_decorators = [Remote];
@@ -230,6 +237,9 @@ let MathModelRemote = (() => {
             __esDecorate(this, null, _paperResult_decorators, { kind: "method", name: "paperResult", static: false, private: false, access: { has: obj => "paperResult" in obj, get: obj => obj.paperResult }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _paperDelete_decorators, { kind: "method", name: "paperDelete", static: false, private: false, access: { has: obj => "paperDelete" in obj, get: obj => obj.paperDelete }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _paperTranslate_decorators, { kind: "method", name: "paperTranslate", static: false, private: false, access: { has: obj => "paperTranslate" in obj, get: obj => obj.paperTranslate }, metadata: _metadata }, null, _instanceExtraInitializers);
+            __esDecorate(this, null, _translationLibrary_decorators, { kind: "method", name: "translationLibrary", static: false, private: false, access: { has: obj => "translationLibrary" in obj, get: obj => obj.translationLibrary }, metadata: _metadata }, null, _instanceExtraInitializers);
+            __esDecorate(this, null, _translationLibraryAdd_decorators, { kind: "method", name: "translationLibraryAdd", static: false, private: false, access: { has: obj => "translationLibraryAdd" in obj, get: obj => obj.translationLibraryAdd }, metadata: _metadata }, null, _instanceExtraInitializers);
+            __esDecorate(this, null, _translationLibraryRemove_decorators, { kind: "method", name: "translationLibraryRemove", static: false, private: false, access: { has: obj => "translationLibraryRemove" in obj, get: obj => obj.translationLibraryRemove }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _readText_decorators, { kind: "method", name: "readText", static: false, private: false, access: { has: obj => "readText" in obj, get: obj => obj.readText }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _writeText_decorators, { kind: "method", name: "writeText", static: false, private: false, access: { has: obj => "writeText" in obj, get: obj => obj.writeText }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _createFile_decorators, { kind: "method", name: "createFile", static: false, private: false, access: { has: obj => "createFile" in obj, get: obj => obj.createFile }, metadata: _metadata }, null, _instanceExtraInitializers);
@@ -560,6 +570,54 @@ let MathModelRemote = (() => {
                 // 立刻给一条「排队中」的记录，面板马上就能显示进度条。
                 const initial = await readTask(homeDir(), process.env, id);
                 return initial ?? { id, path: file.path, name: file.name, bytes: file.bytes, stage: 'pending', progress: 0, detail: '排队中', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), targetLanguage: 'zh' };
+            }, signal);
+        }
+        /**
+         * 译文库的「文件夹」来源：已添加目录 + 扫出来的 PDF。
+         *
+         * 译文库原先只读 RetainPDF 一处产物；用别的工具翻好的 PDF 往往躺在任意目录里，
+         * 这条端点让那些成品也能进同一个库。单个目录扫不动只记进 problems，不影响其它来源。
+         */
+        translationLibrary(input, signal) {
+            void input;
+            return this.fileOperation(async (current) => {
+                current.throwIfAborted();
+                try {
+                    return await readLibrary(homeDir(), process.env);
+                }
+                catch (error) {
+                    throw intakeRemoteError(error);
+                }
+            }, signal);
+        }
+        /** 把一个目录加进译文库（幂等）。校验完顺手把整份清单回给面板，省一次往返。 */
+        translationLibraryAdd(input, signal) {
+            const options = objectInput(input);
+            const folder = options.path;
+            if (typeof folder !== 'string') {
+                throw new RemoteError('mathmodel/invalid-args', 'path 必须是字符串', { violations: ['path 必须是字符串'] });
+            }
+            return this.fileOperation(async (current) => {
+                current.throwIfAborted();
+                try {
+                    await addFolder(folder, homeDir(), process.env);
+                    return await readLibrary(homeDir(), process.env);
+                }
+                catch (error) {
+                    throw intakeRemoteError(error);
+                }
+            }, signal);
+        }
+        translationLibraryRemove(input, signal) {
+            const options = objectInput(input);
+            const folder = options.path;
+            if (typeof folder !== 'string') {
+                throw new RemoteError('mathmodel/invalid-args', 'path 必须是字符串', { violations: ['path 必须是字符串'] });
+            }
+            return this.fileOperation(async (current) => {
+                current.throwIfAborted();
+                await removeFolder(folder, homeDir(), process.env);
+                return await readLibrary(homeDir(), process.env);
             }, signal);
         }
         readText(projectDir, path, signal) {
