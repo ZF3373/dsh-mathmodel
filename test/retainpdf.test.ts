@@ -3,7 +3,12 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
-import { listRetainPdfLibrary, readRetainPdfFile, resolveRetainPdfFile } from '../src/retainpdf.js'
+import {
+  ensureRetainPdfSideBySide,
+  listRetainPdfLibrary,
+  readRetainPdfFile,
+  resolveRetainPdfFile,
+} from '../src/retainpdf.js'
 
 /** 造一个最小的 RetainPDF 数据目录：<root>/jobs/<job>/rendered/<name>-translated.pdf。 */
 async function makeVault(): Promise<{ root: string; home: string; cleanup: () => Promise<void> }> {
@@ -231,6 +236,97 @@ test('listRetainPdfLibrary：文件名只有编号时用第 1 页标题块，英
     assert.equal(page.title, '信念空间引导的粒子群优化')
     assert.equal(page.sourceTitle, 'Belief space-guided PSO')
     assert.equal(page.pageCount, 1)
+  } finally {
+    await vault.cleanup()
+  }
+})
+
+test('listRetainPdfLibrary：artifacts 里有对照 PDF 就带出来，0 字节的不算', async () => {
+  const vault = await makeVault()
+  const withCompare = '20260101000000-aaaaaa'
+  const emptyCompare = '20260101000001-bbbbbb'
+  try {
+    await mkdir(join(vault.root, 'jobs', withCompare, 'artifacts'), { recursive: true })
+    await writeFile(
+      join(vault.root, 'jobs', withCompare, 'artifacts', `${withCompare}-side-by-side.pdf`),
+      '%PDF-1.4 side by side',
+    )
+    // 构建失败的半成品：RetainPDF 正常产物不会是 0 字节，列出来点开就是空页
+    await mkdir(join(vault.root, 'jobs', emptyCompare, 'artifacts'), { recursive: true })
+    await writeFile(join(vault.root, 'jobs', emptyCompare, 'artifacts', `${emptyCompare}-side-by-side.pdf`), '')
+
+    const library = await listRetainPdfLibrary({ dataDir: vault.root, home: vault.home, defaults: [] })
+    const byId = new Map(library.pages.map((page) => [page.jobId, page]))
+    assert.ok(byId.get(withCompare)?.sideBySidePath?.endsWith('-side-by-side.pdf'))
+    assert.equal(byId.get(emptyCompare)?.sideBySidePath, null, '0 字节对照不算有对照')
+  } finally {
+    await vault.cleanup()
+  }
+})
+
+test('resolveRetainPdfFile：放行 artifacts 里的对照 PDF，其它 artifacts 文件仍然拒绝', async () => {
+  const vault = await makeVault()
+  const jobId = '20260101000000-aaaaaa'
+  try {
+    await mkdir(join(vault.root, 'jobs', jobId, 'artifacts'), { recursive: true })
+    const compare = join(vault.root, 'jobs', jobId, 'artifacts', `${jobId}-side-by-side.pdf`)
+    await writeFile(compare, '%PDF-1.4 side by side')
+    const resolved = await resolveRetainPdfFile({ dataDir: vault.root, home: vault.home, defaults: [] }, compare)
+    assert.equal(resolved.kind, 'side-by-side')
+
+    // artifacts 目录里别的 PDF 不能借这条规则混进来
+    const smuggled = join(vault.root, 'jobs', jobId, 'artifacts', 'thumbnail.pdf')
+    await writeFile(smuggled, '%PDF-1.4 not a compare')
+    await assert.rejects(
+      () => resolveRetainPdfFile({ dataDir: vault.root, home: vault.home, defaults: [] }, smuggled),
+      'artifacts 里非 *-side-by-side.pdf 必须拒绝',
+    )
+  } finally {
+    await vault.cleanup()
+  }
+})
+
+test('ensureRetainPdfSideBySide：盘上有缓存就直接读，不碰后端', async () => {
+  const vault = await makeVault()
+  const jobId = '20260101000000-aaaaaa'
+  try {
+    await mkdir(join(vault.root, 'jobs', jobId, 'artifacts'), { recursive: true })
+    await writeFile(
+      join(vault.root, 'jobs', jobId, 'artifacts', `${jobId}-side-by-side.pdf`),
+      '%PDF-1.4 cached compare',
+    )
+    // home 里没有 backend.json：真去请求后端就会拿不到地址而失败，这里必须压根不走那条路
+    const file = await ensureRetainPdfSideBySide({ dataDir: vault.root, home: vault.home, defaults: [] }, jobId)
+    assert.ok(file !== null)
+    assert.equal(Buffer.from(file.bytes).toString('utf8'), '%PDF-1.4 cached compare')
+  } finally {
+    await vault.cleanup()
+  }
+})
+
+test('ensureRetainPdfSideBySide：后端没跑时返回 null，不抛错', async () => {
+  const vault = await makeVault()
+  try {
+    // 没有缓存、也没有 backend.json → RetainPDF 不在跑，退回单栏是正常路径
+    const file = await ensureRetainPdfSideBySide(
+      { dataDir: vault.root, home: vault.home, defaults: [] },
+      '20260101000000-aaaaaa',
+    )
+    assert.equal(file, null)
+  } finally {
+    await vault.cleanup()
+  }
+})
+
+test('ensureRetainPdfSideBySide：jobId 不合法直接拒绝', async () => {
+  const vault = await makeVault()
+  try {
+    for (const jobId of ['..', '../x', 'a/b', '', 'job id']) {
+      await assert.rejects(
+        () => ensureRetainPdfSideBySide({ dataDir: vault.root, home: vault.home, defaults: [] }, jobId),
+        `应当拒绝 jobId：${String(jobId)}`,
+      )
+    }
   } finally {
     await vault.cleanup()
   }

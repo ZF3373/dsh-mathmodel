@@ -38,7 +38,7 @@ import { MathModelError } from '../errors.js';
 import { probeWorkspace } from '../probe.js';
 import { RESEARCH_DEFAULTS, researchOptions } from '../tools/shared.js';
 import { createWorkspaceFile, deleteWorkspaceFile, readWorkspaceText, renameWorkspaceFile, writeWorkspaceText } from './files.js';
-import { listRetainPdfLibrary, readRetainPdfFile } from '../retainpdf.js';
+import { ensureRetainPdfSideBySide, listRetainPdfLibrary, readRetainPdfFile } from '../retainpdf.js';
 import { continueTranslation } from './translate.js';
 import { runReview, reviewFixTasks } from './review.js';
 import { replanFigure } from './figure.js';
@@ -92,6 +92,7 @@ let MathModelRemote = (() => {
     let _figureReplan_decorators;
     let _retainPdfLibrary_decorators;
     let _retainPdfFile_decorators;
+    let _retainPdfSideBySide_decorators;
     let _readText_decorators;
     let _writeText_decorators;
     let _createFile_decorators;
@@ -133,6 +134,7 @@ let MathModelRemote = (() => {
             _figureReplan_decorators = [Remote];
             _retainPdfLibrary_decorators = [Remote];
             _retainPdfFile_decorators = [Remote];
+            _retainPdfSideBySide_decorators = [Remote];
             _readText_decorators = [Remote];
             _writeText_decorators = [Remote];
             _createFile_decorators = [Remote];
@@ -171,6 +173,7 @@ let MathModelRemote = (() => {
             __esDecorate(this, null, _figureReplan_decorators, { kind: "method", name: "figureReplan", static: false, private: false, access: { has: obj => "figureReplan" in obj, get: obj => obj.figureReplan }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _retainPdfLibrary_decorators, { kind: "method", name: "retainPdfLibrary", static: false, private: false, access: { has: obj => "retainPdfLibrary" in obj, get: obj => obj.retainPdfLibrary }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _retainPdfFile_decorators, { kind: "method", name: "retainPdfFile", static: false, private: false, access: { has: obj => "retainPdfFile" in obj, get: obj => obj.retainPdfFile }, metadata: _metadata }, null, _instanceExtraInitializers);
+            __esDecorate(this, null, _retainPdfSideBySide_decorators, { kind: "method", name: "retainPdfSideBySide", static: false, private: false, access: { has: obj => "retainPdfSideBySide" in obj, get: obj => obj.retainPdfSideBySide }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _readText_decorators, { kind: "method", name: "readText", static: false, private: false, access: { has: obj => "readText" in obj, get: obj => obj.readText }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _writeText_decorators, { kind: "method", name: "writeText", static: false, private: false, access: { has: obj => "writeText" in obj, get: obj => obj.writeText }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _createFile_decorators, { kind: "method", name: "createFile", static: false, private: false, access: { has: obj => "createFile" in obj, get: obj => obj.createFile }, metadata: _metadata }, null, _instanceExtraInitializers);
@@ -303,6 +306,24 @@ let MathModelRemote = (() => {
                 const file = await readRetainPdfFile({ dataDir }, path, current);
                 // 字节走 base64：Remote 的 JSON 线格式不传裸二进制。
                 return { path: file.path, name: file.name, base64: Buffer.from(file.bytes).toString('base64') };
+            }, signal);
+        }
+        /**
+         * 让 RetainPDF 排一份左右对照 PDF 并读回原件（无水印那份）。
+         * 盘上已有缓存就直接读，不碰后端；后端没跑返回 null，面板退回单栏译文。
+         */
+        retainPdfSideBySide(input, signal) {
+            const options = objectInput(input);
+            const jobId = options.jobId;
+            if (typeof jobId !== 'string') {
+                throw new RemoteError('mathmodel/invalid-args', 'jobId 必须是字符串', { violations: ['jobId 必须是字符串'] });
+            }
+            const dataDir = typeof options.retainpdfDataDir === 'string' ? options.retainpdfDataDir : undefined;
+            return this.fileOperation(async (current) => {
+                const file = await ensureRetainPdfSideBySide({ dataDir }, jobId, current);
+                if (file === null)
+                    return null;
+                return { path: file.path, base64: Buffer.from(file.bytes).toString('base64') };
             }, signal);
         }
         readText(projectDir, path, signal) {

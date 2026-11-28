@@ -2759,6 +2759,8 @@ type RetainPage = {
   sourceTitle: string | null
   translatedPath: string
   sourcePath: string | null
+  /** 左右对照 PDF（RetainPDF 排的双栏版）；盘上没有就是 null，按需问后端要。 */
+  sideBySidePath: string | null
   bytes: number
   modifiedAt: string
   hasMarkdown: boolean
@@ -2775,12 +2777,26 @@ type RetainApi = {
   load: (signal?: AbortSignal) => Promise<RetainLibrary>
   /** 读一份 PDF 的字节（base64 走线），面板自己 blob 化后内嵌渲染。 */
   read: (path: string, signal?: AbortSignal) => Promise<Uint8Array | null>
+  /**
+   * 要一本左右对照的字节。盘上有缓存就直接给；没有就让 RetainPDF 现场排一份
+   * （第一次要等它编译，之后走缓存）。RetainPDF 没在跑时是 null —— 不是错误。
+   */
+  readSideBySide: (jobId: string, signal?: AbortSignal) => Promise<Uint8Array | null>
 }
 
-/** 阅读态看哪一份：译文成品，还是英文原版。 */
-type RetainSide = 'translated' | 'source'
+/**
+ * 阅读态看哪一份。
+ *   translated  译文成品（单栏）
+ *   compare     左右对照——RetainPDF 排的双栏 PDF，原文一栏、译文一栏
+ *   source      英文原版
+ *
+ * 对照之所以是「一份 PDF」而不是面板自己拼两栏：RetainPDF 的产物已经把每页原文与译文
+ * 等高对齐了，公式、图表、分栏排版全在 PDF 里。自己拿 page JSON 拼纯文本时，公式块是
+ * LaTeX 源码，铺出来全是反斜杠和大括号（0.12.0 踩过这个坑）。
+ */
+type RetainSide = 'translated' | 'compare' | 'source'
 
-const RETAIN_SIDE_LABEL: Record<RetainSide, string> = { translated: '译文', source: '原文' }
+const RETAIN_SIDE_LABEL: Record<RetainSide, string> = { translated: '译文', compare: '对照', source: '原文' }
 
 /** base64 → 字节。btoa/atob 在二进制上有坑，用 Uint8Array 手动解码。 */
 function decodeBase64(input: string): Uint8Array {
@@ -2845,6 +2861,7 @@ export function RetainPanel({ api }: { api: RetainApi }) {
   const [side, setSide] = React.useState<RetainSide>('translated')
   const [pdf, setPdf] = React.useState<{ url: string; name: string } | null>(null)
   const [sourcePdf, setSourcePdf] = React.useState<{ url: string; name: string } | null>(null)
+  const [comparePdf, setComparePdf] = React.useState<{ url: string; name: string } | null>(null)
   const [loading, setLoading] = React.useState(true)
   const [failed, setFailed] = React.useState<string | null>(null)
 
@@ -2862,10 +2879,16 @@ export function RetainPanel({ api }: { api: RetainApi }) {
     reload()
   }, [reload])
 
-  /** 打开一本：清掉上一本的 blob，回到「译文」。 */
+  /**
+   * 打开一本：清掉上一本的 blob，默认落在「对照」（多数人点开一本书就是想中英对起来看）。
+   *
+   * 但对照要靠原文栏或 RetainPDF 现排才有一本，两样都没有时必须退回「译文」：
+   * 那种书不显示切换条（见下面的 sourcePath/sideBySidePath 判断），停在「对照」上
+   * 就只剩一条报错，而用户连切回去的按钮都看不到。
+   */
   const openBook = React.useCallback((page: RetainPage) => {
     setOpen(page)
-    setSide('translated')
+    setSide(page.sourcePath !== null || page.sideBySidePath !== null ? 'compare' : 'translated')
     setFailed(null)
     setPdf((previous) => {
       if (previous !== null) URL.revokeObjectURL(previous.url)
@@ -2875,11 +2898,15 @@ export function RetainPanel({ api }: { api: RetainApi }) {
       if (previous !== null) URL.revokeObjectURL(previous.url)
       return null
     })
+    setComparePdf((previous) => {
+      if (previous !== null) URL.revokeObjectURL(previous.url)
+      return null
+    })
   }, [])
 
-  // 译文 PDF：打开就读。一本最大 10MB，读一次几十到几百毫秒，换来切视图不闪。
+  // 译文 PDF：切到「译文」才读。默认落在「对照」上，这时候预读十几兆译文纯属浪费。
   React.useEffect(() => {
-    if (open === null || pdf !== null) return undefined
+    if (open === null || side !== 'translated' || pdf !== null) return undefined
     let alive = true
     setLoading(true)
     api
@@ -2901,7 +2928,7 @@ export function RetainPanel({ api }: { api: RetainApi }) {
     return () => {
       alive = false
     }
-  }, [api, open, pdf])
+  }, [api, open, side, pdf])
 
   // 原文按需读：只在切到「原文」时才传这份字节。
   React.useEffect(() => {
@@ -2923,6 +2950,34 @@ export function RetainPanel({ api }: { api: RetainApi }) {
     }
   }, [api, open, side, sourcePdf])
 
+  // 对照按需读：第一次点「对照」时要等 RetainPDF 排一版（实测十几页约两秒），
+  // 之后同一本书就只读盘上的缓存。
+  React.useEffect(() => {
+    if (open === null || side !== 'compare' || comparePdf !== null) return undefined
+    let alive = true
+    setLoading(true)
+    api
+      .readSideBySide(open.jobId)
+      .then((bytes) => {
+        if (!alive) return
+        if (bytes === null) {
+          // 拿不到不是错误：多半是 RetainPDF 没在跑，没法现排。
+          setFailed('RetainPDF 没在运行，排不了对照版；先打开 RetainPDF 再回来点「对照」')
+          return
+        }
+        const url = URL.createObjectURL(new Blob([bytes as unknown as BlobPart], { type: 'application/pdf' }))
+        setComparePdf((previous) => {
+          if (previous !== null) URL.revokeObjectURL(previous.url)
+          return { url, name: `${open.title}-side-by-side.pdf` }
+        })
+      })
+      .catch((error: unknown) => alive && setFailed(error instanceof Error ? error.message : String(error)))
+      .finally(() => alive && setLoading(false))
+    return () => {
+      alive = false
+    }
+  }, [api, open, side, comparePdf])
+
   // blob URL 必须自己回收，否则每开一本书就漏一份 PDF。
   React.useEffect(
     () => () => {
@@ -2931,6 +2986,10 @@ export function RetainPanel({ api }: { api: RetainApi }) {
         return null
       })
       setSourcePdf((previous) => {
+        if (previous !== null) URL.revokeObjectURL(previous.url)
+        return null
+      })
+      setComparePdf((previous) => {
         if (previous !== null) URL.revokeObjectURL(previous.url)
         return null
       })
@@ -2951,7 +3010,7 @@ export function RetainPanel({ api }: { api: RetainApi }) {
   }, [library, query])
 
   if (open !== null) {
-    const blob = side === 'source' ? sourcePdf : pdf
+    const blob = side === 'source' ? sourcePdf : side === 'compare' ? comparePdf : pdf
     return (
       <div style={{ display: 'flex', flexDirection: 'column', minHeight: 0, flex: 1, padding: '8px 10px 10px' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8, flexShrink: 0, minWidth: 0 }}>
@@ -2967,9 +3026,9 @@ export function RetainPanel({ api }: { api: RetainApi }) {
           >
             {open.title}
           </span>
-          {open.sourcePath !== null && (
+          {(open.sourcePath !== null || open.sideBySidePath !== null) && (
             <div style={{ display: 'inline-flex', flexShrink: 0, borderRadius: 8, border: '1px solid rgba(127,127,127,0.35)', overflow: 'hidden' }}>
-              {(['translated', 'source'] as RetainSide[]).map((item) => {
+              {(['translated', 'compare', 'source'] as RetainSide[]).map((item) => {
                 const active = side === item
                 return (
                   <button
@@ -3657,6 +3716,14 @@ export async function apply(outer: PanelContext): Promise<() => Promise<void>> {
         read: async (path: string, signal?: AbortSignal) => {
           const result = await callRemote<{ base64: string }>(ctx.remote, 'retainPdfFile', [{ path }], signal)
           return decodeBase64(result.base64)
+        },
+        /**
+         * 对照版：盘上有缓存就直接读（不打后端），没有就让 RetainPDF 现排一份。
+         * 它没在跑时返回 null，面板显示提示并留在单栏。
+         */
+        readSideBySide: async (jobId: string, signal?: AbortSignal) => {
+          const result = await callRemote<{ base64: string } | null>(ctx.remote, 'retainPdfSideBySide', [{ jobId }], signal)
+          return result === null ? null : decodeBase64(result.base64)
         },
       },
       /**

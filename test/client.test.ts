@@ -124,7 +124,7 @@ test('client descriptor 覆盖全部面板端点', async () => {
     'experimentBoard', 'planExperiments', 'bindExperiment', 'stepExperiment', 'experimentNotes', 'reopenExperiment',
     'translateWorkspace', 'translateContinue', 'figureReplan',
     'readText', 'writeText', 'createFile', 'deleteFile', 'renameFile',
-    'retainPdfLibrary', 'retainPdfFile',
+    'retainPdfLibrary', 'retainPdfFile', 'retainPdfSideBySide',
   ]) {
     assert.ok(methods.includes(required), `descriptor 缺端点 ${required}`)
   }

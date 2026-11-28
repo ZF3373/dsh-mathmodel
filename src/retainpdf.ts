@@ -52,6 +52,15 @@ export type RetainPdfPage = {
   translatedPath: string
   /** 原文 PDF 的绝对路径；复用 OCR 的作业靠 pipeline_summary 找回来，找不到就是 null。 */
   sourcePath: string | null
+  /**
+   * 左右对照 PDF 的绝对路径：`artifacts/<job_id>-side-by-side.pdf`。
+   *
+   * 这是 RetainPDF 自己排的双栏版——原文一栏、译文一栏、逐页等高对齐，公式和图表都是
+   * 排好版的（不是 LaTeX 源码）。盘上没有就是 null，此时面板只给单栏译文。
+   * 注意别拿它的下载接口当读取路径：`/files/output/side-by-side.pdf` 给的是加了水印的
+   * `side-by-side.watermarked-v1.pdf`，盘上这份才是原样。
+   */
+  sideBySidePath: string | null
   /** 译文 PDF 的字节数与修改时间（ISO），用于排序与「多久以前翻的」。 */
   bytes: number
   modifiedAt: string
@@ -144,6 +153,28 @@ async function sourceFromOwnDir(jobRoot: string, signal?: AbortSignal): Promise<
     const entries = await readdir(dir)
     const pdf = entries.find((name) => name.toLowerCase().endsWith('.pdf'))
     return pdf === undefined ? null : join(dir, pdf)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 左右对照 PDF 在盘上的位置：`artifacts/<job_id>-side-by-side.pdf`。
+ *
+ * 文件名带 job_id 是 RetainPDF 的缓存命名（见它的 derived_artifacts.rs），不是我们能改的；
+ * 这里按「artifacts 下唯一一个 *-side-by-side.pdf」找，不硬编码 job_id 拼串，
+ * 免得合并任务的虚拟 id 或以后改名时静默失效。
+ */
+async function sideBySideFromDisk(jobRoot: string, signal?: AbortSignal): Promise<string | null> {
+  try {
+    signal?.throwIfAborted()
+    const dir = join(jobRoot, 'artifacts')
+    const entries = await readdir(dir)
+    const name = entries.find((item) => item.toLowerCase().endsWith('-side-by-side.pdf'))
+    if (name === undefined) return null
+    const path = join(dir, name)
+    // 0 字节是构建失败的半成品（RetainPDF 用临时文件换名，正常产物不会是空的）。
+    return (await stat(path)).size > 0 ? path : null
   } catch {
     return null
   }
@@ -259,6 +290,7 @@ async function readJob(jobId: string, dataDir: string, signal?: AbortSignal): Pr
     sourceTitle: better?.en !== undefined && better.en.length > 0 ? better.en : null,
     translatedPath,
     sourcePath: source,
+    sideBySidePath: await sideBySideFromDisk(jobRoot, signal),
     bytes: info.size,
     modifiedAt: info.mtime.toISOString(),
     hasMarkdown: await hasMarkdown(jobRoot, signal),
@@ -300,15 +332,17 @@ export async function listRetainPdfLibrary(
  * 解析一个要读的译文/原文文件，并把它钉在 RetainPDF 数据目录之内。
  *
  * 面板会把绝对路径传回来，这里必须自己验一遍：路径来自客户端，不能直接信。
- * 允许的只有 `<dataDir>/jobs/<job_id>/rendered/*.pdf` 与
- * `<dataDir>/jobs/<job_id>/source/*.pdf` 两种（source 允许跨作业，因为复用 OCR 时
- * pipeline_summary 指向另一个作业的 source/）。
+ * 允许的只有三种，都在 `<dataDir>/jobs/<job_id>/` 之内：
+ *   rendered/*.pdf                    译文
+ *   source/*.pdf                      原文（允许跨作业，因为复用 OCR 时
+ *                                     pipeline_summary 指向另一个作业的 source/）
+ *   artifacts/*-side-by-side.pdf      RetainPDF 排好的左右对照
  */
 export async function resolveRetainPdfFile(
   options: { dataDir?: string | undefined; home?: string | undefined; defaults?: readonly string[] },
   rawPath: string,
   signal?: AbortSignal,
-): Promise<{ path: string; kind: 'translated' | 'source' }> {
+): Promise<{ path: string; kind: 'translated' | 'source' | 'side-by-side' }> {
   signal?.throwIfAborted()
   if (typeof rawPath !== 'string' || rawPath.trim().length === 0 || rawPath.includes('\0')) {
     throw new RemoteError('mathmodel/invalid-args', '文件路径不能为空且不能包含 NUL', { violations: ['文件路径不能为空'] })
@@ -325,14 +359,16 @@ export async function resolveRetainPdfFile(
     throw new RemoteError('mathmodel/invalid-args', '只能读取 RetainPDF 数据目录里的文件', { violations: ['路径越界'] })
   }
   const parts = relative.split(/[\\/]/).filter((part) => part.length > 0)
-  // jobs/<job_id>/(rendered|source)/<file>.pdf
+  // jobs/<job_id>/(rendered|source)/<file>.pdf 或 jobs/<job_id>/artifacts/<file>-side-by-side.pdf
+  const lower = parts[3]?.toLowerCase() ?? ''
+  const inSideBySideDir = parts[2] === 'artifacts' && lower.endsWith('-side-by-side.pdf')
   const valid = parts.length === 4
     && parts[0] === 'jobs'
-    && (parts[2] === 'rendered' || parts[2] === 'source')
-    && parts[3].toLowerCase().endsWith('.pdf')
+    && (parts[2] === 'rendered' || parts[2] === 'source' || inSideBySideDir)
+    && lower.endsWith('.pdf')
     && !parts.some((part) => part === '..' || part === '.')
   if (!valid) {
-    throw new RemoteError('mathmodel/invalid-args', '只支持 RetainPDF 的译文与原文 PDF', { violations: ['路径不在允许的位置'] })
+    throw new RemoteError('mathmodel/invalid-args', '只支持 RetainPDF 的译文、原文与对照 PDF', { violations: ['路径不在允许的位置'] })
   }
   let info
   try {
@@ -343,7 +379,8 @@ export async function resolveRetainPdfFile(
   if (!info.isFile()) {
     throw new RemoteError('mathmodel/invalid-args', '目标不是一个文件', { violations: ['不是文件'] })
   }
-  return { path: target, kind: parts[2] === 'rendered' ? 'translated' : 'source' }
+  const kind = parts[2] === 'artifacts' ? 'side-by-side' : parts[2] === 'rendered' ? 'translated' : 'source'
+  return { path: target, kind }
 }
 
 /** 读整个 PDF 的字节；面板自己渲染，不经过浏览器的 HTTP 路径。 */
@@ -360,5 +397,82 @@ export async function readRetainPdfFile(
     return { path: resolved.path, name: `${jobId}/${basename(resolved.path)}`, bytes: new Uint8Array(data) }
   } catch (error) {
     throw toIoError(error, '读取 RetainPDF 文件', resolved.path)
+  }
+}
+
+/**
+ * 让 RetainPDF 现场排一份左右对照 PDF，然后**从盘上读回来**。
+ *
+ * 为什么不直接把它 API 返回的字节交给面板：`/files/output/side-by-side.pdf` 这条路由
+ * 发的是 `side-by-side.watermarked-v1.pdf`——右下角带 RetainPDF 水印的版本。而它构建完
+ * 会先把无水的原件落在 `artifacts/<job>-side-by-side.pdf` 做缓存，那就顺手读原件：
+ * 同样一次构建，拿到的是干净的那份。
+ *
+ * 构建是懒的、按需的：RetainPDF 那边只在你请求时才编译这个 PDF（实测一本 17 页的论文
+ * 约 2 秒）。所以第一次点「对照」会等一下，之后就走缓存。
+ *
+ * RetainPDF 没在跑就做不到这一步——它得有个进程来编译 Typst。这时返回 null，
+ * 面板保持「只有单栏译文」的旧行为，不是错误。
+ */
+export async function ensureRetainPdfSideBySide(
+  options: { dataDir?: string | undefined; home?: string | undefined; defaults?: readonly string[] },
+  jobId: string,
+  signal?: AbortSignal,
+): Promise<{ path: string; bytes: Uint8Array } | null> {
+  signal?.throwIfAborted()
+  if (!/^[0-9A-Za-z_-]{1,64}$/.test(jobId)) {
+    throw new RemoteError('mathmodel/invalid-args', 'jobId 不合法', { violations: ['jobId 只能是字母数字与 -_'] })
+  }
+  const home = options.home ?? homedir()
+  const { dataDir } = await resolveDataDir(options.dataDir, home, options.defaults)
+  if (dataDir === null) return null
+  const jobRoot = join(dataDir, 'jobs', jobId)
+  if (!(await isDirectory(jobRoot))) return null
+
+  // 盘上已有就不打扰后端：多数时候用户点开的是早就缓存好的对照。
+  const cached = await sideBySideFromDisk(jobRoot, signal)
+  if (cached !== null) {
+    const resolved = await resolveRetainPdfFile(options, cached, signal)
+    const data = await readFile(resolved.path)
+    return { path: resolved.path, bytes: new Uint8Array(data) }
+  }
+
+  const endpoint = await runStateEndpoint(home)
+  if (endpoint === null) return null
+  // 触发生成。请求体它不看，鉴权走 x-api-key；超时按它自己的 BUILD_TIMEOUT(120s) 再放一点。
+  let built = false
+  try {
+    const response = await fetch(
+      `${endpoint.apiBase}/api/v1/jobs/${encodeURIComponent(jobId)}/files/output/side-by-side.pdf`,
+      { headers: { 'x-api-key': endpoint.apiKey }, signal: signal === undefined ? AbortSignal.timeout(150_000) : AbortSignal.any([signal, AbortSignal.timeout(150_000)]) },
+    )
+    // 只要它把文件排出来了就算成功：响应本身是水印版，我们不用。
+    built = response.ok
+    await response.arrayBuffer().catch(() => undefined)
+  } catch {
+    // 后端没跑、超时、连接被拒——都只是「生成不了」，调用方退回单栏。
+    return null
+  }
+  if (!built) return null
+  const fresh = await sideBySideFromDisk(jobRoot, signal)
+  if (fresh === null) return null
+  const resolved = await resolveRetainPdfFile(options, fresh, signal)
+  const data = await readFile(resolved.path)
+  return { path: resolved.path, bytes: new Uint8Array(data) }
+}
+
+/**
+ * 从 `~/.retainpdf/run/backend.json` 取本地 API 的地址与 key。
+ * 桌面版每次启动都会重写这个文件；不存在或没在跑就返回 null。
+ */
+async function runStateEndpoint(home: string): Promise<{ apiBase: string; apiKey: string } | null> {
+  try {
+    const raw = await readFile(join(home, '.retainpdf', 'run', 'backend.json'), 'utf8')
+    const parsed = JSON.parse(raw) as { api_base?: unknown; api_key?: unknown }
+    if (typeof parsed?.api_base !== 'string' || parsed.api_base.length === 0) return null
+    if (typeof parsed?.api_key !== 'string' || parsed.api_key.length === 0) return null
+    return { apiBase: parsed.api_base.replace(/\/+$/, ''), apiKey: parsed.api_key }
+  } catch {
+    return null
   }
 }

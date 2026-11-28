@@ -5,7 +5,7 @@ import { MathModelError } from '../errors.js'
 import { probeWorkspace } from '../probe.js'
 import { RESEARCH_DEFAULTS, researchOptions, type ResearchOptions, type ToolOptions } from '../tools/shared.js'
 import { createWorkspaceFile, deleteWorkspaceFile, readWorkspaceText, renameWorkspaceFile, writeWorkspaceText } from './files.js'
-import { listRetainPdfLibrary, readRetainPdfFile } from '../retainpdf.js'
+import { ensureRetainPdfSideBySide, listRetainPdfLibrary, readRetainPdfFile } from '../retainpdf.js'
 import { continueTranslation } from './translate.js'
 import { runReview, reviewFixTasks } from './review.js'
 import { replanFigure } from './figure.js'
@@ -197,6 +197,25 @@ export class MathModelRemote extends TypertRemoteService {
       const file = await readRetainPdfFile({ dataDir }, path, current)
       // 字节走 base64：Remote 的 JSON 线格式不传裸二进制。
       return { path: file.path, name: file.name, base64: Buffer.from(file.bytes).toString('base64') }
+    }, signal)
+  }
+
+  /**
+   * 让 RetainPDF 排一份左右对照 PDF 并读回原件（无水印那份）。
+   * 盘上已有缓存就直接读，不碰后端；后端没跑返回 null，面板退回单栏译文。
+   */
+  @Remote
+  retainPdfSideBySide(input: unknown, signal: AbortSignal): Promise<unknown> {
+    const options = objectInput(input)
+    const jobId = options.jobId
+    if (typeof jobId !== 'string') {
+      throw new RemoteError('mathmodel/invalid-args', 'jobId 必须是字符串', { violations: ['jobId 必须是字符串'] })
+    }
+    const dataDir = typeof options.retainpdfDataDir === 'string' ? options.retainpdfDataDir : undefined
+    return this.fileOperation(async (current) => {
+      const file = await ensureRetainPdfSideBySide({ dataDir }, jobId, current)
+      if (file === null) return null
+      return { path: file.path, base64: Buffer.from(file.bytes).toString('base64') }
     }, signal)
   }
 
