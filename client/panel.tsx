@@ -29,6 +29,10 @@
 import * as React from 'react'
 import { callRemote, MATHMODEL_REMOTE, type MathModelGateway } from './remote.js'
 import { PdfReader, type PdfJsLib } from './pdf-reader.js'
+import { PaperPanel, type FolderListing as PaperListing, type PaperApi, type PaperConfig, type PaperTask } from './paper-panel.js'
+// 重新导出：这个页与「译文」页并列，测试与探针需要单独挂载它来验证。 */
+export { PaperPanel }
+export type { PaperApi as PaperPanelApi, PaperConfig as PaperPanelConfig, PaperTask as PaperPanelTask }
 import { PDFJS_LIB, PDFJS_WORKER_GZIP_BASE64 } from './pdfjs-asset.js'
 
 /** 客户端服务的最小结构面。字段名以官方客户端为准，缺一律按不可用降级。 */
@@ -2351,7 +2355,7 @@ function FiguresPanel({ explorer, load, onAskAi, onReplan }: {
 
 // ── 研究与实验视图（0.7.0） ────────────────────────────────────────────────
 
-type ViewId = 'files' | 'pipeline' | 'research' | 'lab' | 'figures' | 'retain' | 'overview'
+type ViewId = 'files' | 'pipeline' | 'research' | 'lab' | 'figures' | 'retain' | 'paper' | 'overview'
 
 /**
  * 赛道：竞赛是「建模→编码→写作→校验」，科研是「综述→想法→新颖性→实验→写作→审稿」。
@@ -2367,9 +2371,10 @@ export const TRACK_LABEL: Record<Track, string> = { contest: '数模竞赛', res
  * 竞赛项目给这两个入口只会在页面上报「未初始化」，不如不给。
  */
 export const VIEWS_BY_TRACK: Record<Track, ViewId[]> = {
-  // 译文页（RetainPDF）两个赛道都有：竞赛读英文赛题、科研读英文文献，是同一件事。
-  contest: ['files', 'pipeline', 'figures', 'retain', 'overview'],
-  research: ['files', 'pipeline', 'research', 'lab', 'figures', 'retain', 'overview'],
+  // 「译文」是只读 RetainPDF 成品，「文章」是自己选文件夹自己翻——两个赛道都要，
+  // 它们是同一件事的两条路径：别人翻好的，和自己要翻的。
+  contest: ['files', 'pipeline', 'figures', 'retain', 'paper', 'overview'],
+  research: ['files', 'pipeline', 'research', 'lab', 'figures', 'retain', 'paper', 'overview'],
 }
 
 /** 项目 kind → 赛道。缺省按科研，与宿主 defaultTemplate 同口径。 */
@@ -2855,6 +2860,8 @@ type PanelApi = {
   passScore: () => number
   /** RetainPDF 译文库（直读磁盘，不依赖它的后端进程）。 */
   retain: RetainApi
+  /** 本机文章：选文件夹、发起翻译、读译文（自建 OCR + 翻译流水线）。 */
+  paper: PaperApi
 }
 
 /**
@@ -3342,7 +3349,7 @@ function MathModelPanel(props: PanelProps) {
       </span>
     ) : null
 
-  const VIEW_LABEL: Record<ViewId, string> = { files: '文件', pipeline: '流水线', research: '研究', lab: '实验', figures: '图表库', retain: '译文', overview: '总览' }
+  const VIEW_LABEL: Record<ViewId, string> = { files: '文件', pipeline: '流水线', research: '研究', lab: '实验', figures: '图表库', retain: '译文', paper: '文章', overview: '总览' }
   // 右栏是窄列：第一行放标题与赛道，第二行放该赛道的等分视图条。
   // 宽度 < 420 时阶段条整行不渲染——总览里有同一份信息，窄列里挤成两行反而更难读。
   const showStageStrip = stageStrip !== null && (rootWidth === 0 || rootWidth >= 420)
@@ -3431,6 +3438,9 @@ function MathModelPanel(props: PanelProps) {
     // 译文页是独立数据源（磁盘上的 RetainPDF 产物），与当前项目无关：
     // 没初始化项目、没绑工作区时照样能读英文文献。
     body = <RetainPanel api={props.api.retain} />
+  } else if (view === 'paper') {
+    // 文章页同样是独立数据源（用户自己选的文件夹 + 自己翻的结果），与项目无关。
+    body = <PaperPanel api={props.api.paper} />
   } else if (view === 'pipeline') {
     body = pipeline === null ? <div style={{ padding: 24, fontSize: 13, opacity: 0.6 }}>正在读取流水线…</div> : <PipelinePanel model={pipeline} api={props.api} />
   } else if (view === 'research') {
@@ -3475,7 +3485,7 @@ function MathModelPanel(props: PanelProps) {
           右栏窄，长页面必须能滚，否则内容会被 .tabBody 的 overflow:hidden 直接裁掉。
           译文页不能放进下面那个 overflow:auto 的块里：那不是 flex 父级，
           内层的 flex:1 不生效，PDF 只会撑到 minHeight 高度、下面留一片空白。 */}
-      {view === 'files' || view === 'retain'
+      {view === 'files' || view === 'retain' || view === 'paper'
         ? <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>{body}</div>
         : <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden' }}>{body}</div>}
       {view === 'files' && sessionId === null && (
@@ -3695,6 +3705,67 @@ export async function apply(outer: PanelContext): Promise<() => Promise<void>> {
         readSideBySide: async (jobId: string, signal?: AbortSignal) => {
           const result = await callRemote<{ base64: string } | null>(ctx.remote, 'retainPdfSideBySide', [{ jobId }], signal)
           return result === null ? null : decodeBase64(result.base64)
+        },
+      },
+      /**
+       * 本机文章：选文件夹 → 浏览 → 发起翻译 → 读译文。
+       *
+       * 与上面的 retain 完全独立：那边读 RetainPDF 的成品，这边是自己选的文件夹 +
+       * 自己翻的结果（存在插件数据目录里）。
+       */
+      paper: {
+        loadFolder: async (path: string, signal?: AbortSignal) => {
+          return await callRemote<PaperListing>(ctx.remote, 'paperFolder', [{ path }], signal)
+        },
+        readConfig: async () => {
+          return await callRemote<PaperConfig>(ctx.remote, 'paperConfigRead', [{}])
+        },
+        writeConfig: async (patch) => {
+          return await callRemote<PaperConfig>(ctx.remote, 'paperConfigWrite', [patch])
+        },
+        probeToken: async (token?: string, baseUrl?: string) => {
+          return await callRemote<{ ok: boolean; message: string }>(ctx.remote, 'paperConfigProbe', [{
+            ...(token === undefined ? {} : { paddleToken: token }),
+            ...(baseUrl === undefined ? {} : { paddleBaseUrl: baseUrl }),
+          }])
+        },
+        listTasks: async () => {
+          const result = await callRemote<{ tasks: PaperTask[] }>(ctx.remote, 'paperTasks', [{}])
+          return result.tasks
+        },
+        readResult: async (id: string) => {
+          return await callRemote<never>(ctx.remote, 'paperResult', [{ id }])
+        },
+        deleteTask: async (id: string) => {
+          await callRemote<{ deleted: boolean }>(ctx.remote, 'paperDelete', [{ id }])
+        },
+        translate: async (path: string, signal?: AbortSignal) => {
+          return await callRemote<PaperTask>(ctx.remote, 'paperTranslate', [{ path }], signal)
+        },
+        /**
+         * 系统原生目录选择。DSH 的 directoryPicker 是 Remote 命名空间，
+         * 宿主没有桌面实现时会拒绝——这时返回 null，让用户手填路径。
+         */
+        pickFolder: async () => {
+          try {
+            const picked = await callRemote<string | null>(ctx.remote, 'directoryPicker.pick', [])
+            return picked ?? null
+          } catch {
+            return null
+          }
+        },
+        /** 预览用：读 PDF 字节（走宿主，浏览器里没有直接读盘的能力）。 */
+        readPdf: async (path: string) => {
+          const explorer = ctx.get('remote.workspaceFiles') as { readBytes?: unknown } | undefined
+          void explorer
+          // 复用已挂载的 workspaceFiles：它按工作区作用域读盘，但这些文件在工作区之外，
+          // 所以这里走自建端点（paperPdfFile），与 RetainPDF 的读取互不影响。
+          try {
+            const result = await callRemote<{ base64: string }>(ctx.remote, 'paperPdfFile', [{ path }])
+            return decodeBase64(result.base64)
+          } catch {
+            return null
+          }
         },
       },
       /**

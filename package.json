@@ -1,6 +1,6 @@
 {
   "name": "dsh-mathmodel",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "description": "Math modeling contest and research paper workflow, linting, translation, library, ideation, novelty search, experiment loop and a right-Sidebar panel for DeepSeek Harness",
   "type": "module",
   "main": "dist/index.js",

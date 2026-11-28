@@ -32,6 +32,8 @@ var __esDecorate = (this && this.__esDecorate) || function (ctor, descriptorIn, 
     if (target) Object.defineProperty(target, contextIn.name, descriptor);
     done = true;
 };
+import { readFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { principalOf, Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol';
 import { MathModelError } from '../errors.js';
@@ -39,6 +41,10 @@ import { probeWorkspace } from '../probe.js';
 import { RESEARCH_DEFAULTS, researchOptions } from '../tools/shared.js';
 import { createWorkspaceFile, deleteWorkspaceFile, readWorkspaceText, renameWorkspaceFile, writeWorkspaceText } from './files.js';
 import { ensureRetainPdfSideBySide, listRetainPdfLibrary, readRetainPdfFile } from '../retainpdf.js';
+import { readConfig, writeConfig } from '../paper/config.js';
+import { FolderError, listFolder, resolvePaperFile } from '../paper/folder.js';
+import { probePaddleToken } from '../paper/paddle.js';
+import { deleteTask, listTasks, readResult, runPaperTranslation } from '../paper/tasks.js';
 import { continueTranslation } from './translate.js';
 import { runReview, reviewFixTasks } from './review.js';
 import { replanFigure } from './figure.js';
@@ -46,6 +52,10 @@ import { generateIdeas, readIdeaBoard, refineIdea, removeIdea } from './ideation
 import { checkNovelty, registerPapers, searchLiterature } from './novelty.js';
 import { bindExperiment, experimentBoard, experimentNotes, planExperiments, reopenExperiment, stepExperiment } from './experiment.js';
 const NAMESPACE = 'mathmodel';
+/** 配置与任务数据落在用户主目录下（见 src/paper/config.ts 的 dataDir）。 */
+function homeDir() {
+    return process.env.USERPROFILE ?? process.env.HOME ?? homedir();
+}
 const DEFAULT_OPTIONS = {
     valueMatchDigits: 4,
     listLimit: 6,
@@ -93,6 +103,15 @@ let MathModelRemote = (() => {
     let _retainPdfLibrary_decorators;
     let _retainPdfFile_decorators;
     let _retainPdfSideBySide_decorators;
+    let _paperFolder_decorators;
+    let _paperConfigRead_decorators;
+    let _paperConfigWrite_decorators;
+    let _paperConfigProbe_decorators;
+    let _paperPdfFile_decorators;
+    let _paperTasks_decorators;
+    let _paperResult_decorators;
+    let _paperDelete_decorators;
+    let _paperTranslate_decorators;
     let _readText_decorators;
     let _writeText_decorators;
     let _createFile_decorators;
@@ -135,6 +154,15 @@ let MathModelRemote = (() => {
             _retainPdfLibrary_decorators = [Remote];
             _retainPdfFile_decorators = [Remote];
             _retainPdfSideBySide_decorators = [Remote];
+            _paperFolder_decorators = [Remote];
+            _paperConfigRead_decorators = [Remote];
+            _paperConfigWrite_decorators = [Remote];
+            _paperConfigProbe_decorators = [Remote];
+            _paperPdfFile_decorators = [Remote];
+            _paperTasks_decorators = [Remote];
+            _paperResult_decorators = [Remote];
+            _paperDelete_decorators = [Remote];
+            _paperTranslate_decorators = [Remote];
             _readText_decorators = [Remote];
             _writeText_decorators = [Remote];
             _createFile_decorators = [Remote];
@@ -174,6 +202,15 @@ let MathModelRemote = (() => {
             __esDecorate(this, null, _retainPdfLibrary_decorators, { kind: "method", name: "retainPdfLibrary", static: false, private: false, access: { has: obj => "retainPdfLibrary" in obj, get: obj => obj.retainPdfLibrary }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _retainPdfFile_decorators, { kind: "method", name: "retainPdfFile", static: false, private: false, access: { has: obj => "retainPdfFile" in obj, get: obj => obj.retainPdfFile }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _retainPdfSideBySide_decorators, { kind: "method", name: "retainPdfSideBySide", static: false, private: false, access: { has: obj => "retainPdfSideBySide" in obj, get: obj => obj.retainPdfSideBySide }, metadata: _metadata }, null, _instanceExtraInitializers);
+            __esDecorate(this, null, _paperFolder_decorators, { kind: "method", name: "paperFolder", static: false, private: false, access: { has: obj => "paperFolder" in obj, get: obj => obj.paperFolder }, metadata: _metadata }, null, _instanceExtraInitializers);
+            __esDecorate(this, null, _paperConfigRead_decorators, { kind: "method", name: "paperConfigRead", static: false, private: false, access: { has: obj => "paperConfigRead" in obj, get: obj => obj.paperConfigRead }, metadata: _metadata }, null, _instanceExtraInitializers);
+            __esDecorate(this, null, _paperConfigWrite_decorators, { kind: "method", name: "paperConfigWrite", static: false, private: false, access: { has: obj => "paperConfigWrite" in obj, get: obj => obj.paperConfigWrite }, metadata: _metadata }, null, _instanceExtraInitializers);
+            __esDecorate(this, null, _paperConfigProbe_decorators, { kind: "method", name: "paperConfigProbe", static: false, private: false, access: { has: obj => "paperConfigProbe" in obj, get: obj => obj.paperConfigProbe }, metadata: _metadata }, null, _instanceExtraInitializers);
+            __esDecorate(this, null, _paperPdfFile_decorators, { kind: "method", name: "paperPdfFile", static: false, private: false, access: { has: obj => "paperPdfFile" in obj, get: obj => obj.paperPdfFile }, metadata: _metadata }, null, _instanceExtraInitializers);
+            __esDecorate(this, null, _paperTasks_decorators, { kind: "method", name: "paperTasks", static: false, private: false, access: { has: obj => "paperTasks" in obj, get: obj => obj.paperTasks }, metadata: _metadata }, null, _instanceExtraInitializers);
+            __esDecorate(this, null, _paperResult_decorators, { kind: "method", name: "paperResult", static: false, private: false, access: { has: obj => "paperResult" in obj, get: obj => obj.paperResult }, metadata: _metadata }, null, _instanceExtraInitializers);
+            __esDecorate(this, null, _paperDelete_decorators, { kind: "method", name: "paperDelete", static: false, private: false, access: { has: obj => "paperDelete" in obj, get: obj => obj.paperDelete }, metadata: _metadata }, null, _instanceExtraInitializers);
+            __esDecorate(this, null, _paperTranslate_decorators, { kind: "method", name: "paperTranslate", static: false, private: false, access: { has: obj => "paperTranslate" in obj, get: obj => obj.paperTranslate }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _readText_decorators, { kind: "method", name: "readText", static: false, private: false, access: { has: obj => "readText" in obj, get: obj => obj.readText }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _writeText_decorators, { kind: "method", name: "writeText", static: false, private: false, access: { has: obj => "writeText" in obj, get: obj => obj.writeText }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _createFile_decorators, { kind: "method", name: "createFile", static: false, private: false, access: { has: obj => "createFile" in obj, get: obj => obj.createFile }, metadata: _metadata }, null, _instanceExtraInitializers);
@@ -324,6 +361,166 @@ let MathModelRemote = (() => {
                 if (file === null)
                     return null;
                 return { path: file.path, base64: Buffer.from(file.bytes).toString('base64') };
+            }, signal);
+        }
+        /**
+         * 「本机文章」：列出一个文件夹里的 PDF。
+         * 与 RetainPDF 译文库完全独立——那边读它自己的数据目录，这边读用户选的任意文件夹。
+         */
+        paperFolder(input, signal) {
+            const options = objectInput(input);
+            const path = options.path;
+            if (typeof path !== 'string') {
+                throw new RemoteError('mathmodel/invalid-args', 'path 必须是字符串', { violations: ['path 必须是字符串'] });
+            }
+            return this.fileOperation(async (current) => {
+                signal.throwIfAborted();
+                try {
+                    return await listFolder(path);
+                }
+                catch (error) {
+                    if (error instanceof FolderError) {
+                        // 把 code 带出去：面板要区分「不存在 / 没权限 / 不是文件夹」给不同提示。
+                        throw new RemoteError('mathmodel/failed', error.message, { code: `FOLDER_${error.code.toUpperCase().replace(/-/g, '_')}` });
+                    }
+                    throw error;
+                }
+            }, signal);
+        }
+        /** 读翻译配置（含 token 是否已填，但**不回传 token 明文**给面板以外的调用方）。 */
+        paperConfigRead(input, signal) {
+            void input;
+            return this.fileOperation(async (current) => {
+                current.throwIfAborted();
+                const config = await readConfig();
+                // token 只回一个「填了没有」的布尔：面板不需要看到它，避免日志/截图里泄漏。
+                const { paddleToken, ...rest } = config;
+                return { ...rest, paddleTokenSet: paddleToken.trim().length > 0 };
+            }, signal);
+        }
+        /** 写翻译配置。只覆盖传进来的字段，没传的保持原值。 */
+        paperConfigWrite(input, signal) {
+            const options = objectInput(input);
+            return this.fileOperation(async (current) => {
+                current.throwIfAborted();
+                const existing = await readConfig();
+                const next = { ...existing };
+                const strings = [
+                    'paddleBaseUrl', 'paddleModel', 'provider', 'model', 'reasoningEffort',
+                    'glossary', 'instructions', 'lastFolder',
+                ];
+                for (const key of strings) {
+                    const value = options[key];
+                    if (typeof value === 'string')
+                        next[key] = value;
+                }
+                // token 用 null 表示「不要动」，空串表示「清掉」。
+                if (typeof options.paddleToken === 'string')
+                    next.paddleToken = options.paddleToken;
+                if (options.targetLanguage === 'zh' || options.targetLanguage === 'en')
+                    next.targetLanguage = options.targetLanguage;
+                if (typeof options.blockBatchSize === 'number')
+                    next.blockBatchSize = options.blockBatchSize;
+                if (typeof options.translateConcurrency === 'number')
+                    next.translateConcurrency = options.translateConcurrency;
+                const saved = await writeConfig(next);
+                const { paddleToken, ...rest } = saved;
+                return { ...rest, paddleTokenSet: paddleToken.trim().length > 0 };
+            }, signal);
+        }
+        /** 试一下 Paddle token 能不能用。设置页的「测试连接」。 */
+        paperConfigProbe(input, signal) {
+            const options = objectInput(input);
+            return this.fileOperation(async (current) => {
+                current.throwIfAborted();
+                const config = await readConfig();
+                const token = typeof options.paddleToken === 'string' && options.paddleToken.length > 0
+                    ? options.paddleToken
+                    : config.paddleToken;
+                const baseUrl = typeof options.paddleBaseUrl === 'string' && options.paddleBaseUrl.length > 0
+                    ? options.paddleBaseUrl
+                    : config.paddleBaseUrl;
+                return await probePaddleToken({ baseUrl, token, signal: current });
+            }, signal);
+        }
+        /**
+         * 读一篇待翻译/正在看的 PDF 的字节（面板预览用）。
+         *
+         * 不复用 workspaceFiles：那是按工作区作用域读盘的，而用户选的文件夹通常在工作区之外。
+         * 这里自己校验路径（必须是存在的 .pdf），把字节以 base64 走线。
+         */
+        paperPdfFile(input, signal) {
+            const options = objectInput(input);
+            const path = options.path;
+            if (typeof path !== 'string') {
+                throw new RemoteError('mathmodel/invalid-args', 'path 必须是字符串', { violations: ['path 必须是字符串'] });
+            }
+            return this.fileOperation(async (current) => {
+                current.throwIfAborted();
+                const file = await resolvePaperFile(path);
+                const data = await readFile(file.path);
+                return { name: file.name, base64: Buffer.from(data).toString('base64') };
+            }, signal);
+        }
+        /** 现有翻译任务列表（最新在前）。 */
+        paperTasks(input, signal) {
+            void input;
+            return this.fileOperation(async (current) => {
+                current.throwIfAborted();
+                return { tasks: await listTasks(homeDir(), process.env) };
+            }, signal);
+        }
+        /** 读一条任务的译文结果。 */
+        paperResult(input, signal) {
+            const options = objectInput(input);
+            const id = options.id;
+            if (typeof id !== 'string') {
+                throw new RemoteError('mathmodel/invalid-args', 'id 必须是字符串', { violations: ['id 必须是字符串'] });
+            }
+            return this.fileOperation(async (current) => {
+                current.throwIfAborted();
+                return await readResult(homeDir(), process.env, id);
+            }, signal);
+        }
+        /** 删一条任务记录（不动源 PDF）。 */
+        paperDelete(input, signal) {
+            const options = objectInput(input);
+            const id = options.id;
+            if (typeof id !== 'string') {
+                throw new RemoteError('mathmodel/invalid-args', 'id 必须是字符串', { violations: ['id 必须是字符串'] });
+            }
+            return this.fileOperation(async (current) => {
+                current.throwIfAborted();
+                return { deleted: await deleteTask(homeDir(), process.env, id) };
+            }, signal);
+        }
+        /**
+         * 发起翻译：OCR → 块级翻译 → 落盘，一路同步跑完再返回。
+         *
+         * 为什么不做成后台任务 + 轮询：面板发起后要的就是「等一下，然后看到结果」，
+         * 而 Remote 调用本身支持长耗时（宿主侧没有短超时）。中途进度通过 task.json
+         * 落盘，面板可以边刷 `paperTasks` 边看——但即便它不刷，调用返回时也一定能拿到终态。
+         */
+        paperTranslate(input, signal) {
+            const options = objectInput(input);
+            const path = options.path;
+            if (typeof path !== 'string' || path.trim().length === 0) {
+                throw new RemoteError('mathmodel/invalid-args', 'path 必须是字符串', { violations: ['path 必须是字符串'] });
+            }
+            return this.fileOperation(async (current) => {
+                current.throwIfAborted();
+                // 先确认文件本身没问题，避免把错误拖到 OCR 才暴露。
+                await resolvePaperFile(path);
+                const task = await runPaperTranslation({
+                    ctx: this.ctx,
+                    path,
+                    signal: current,
+                    currentModel: () => {
+                        const service = this.ctx.get('agentDefaultModel');
+                        return service?.currentSelection?.();
+                    },
+                });
+                return task;
             }, signal);
         }
         readText(projectDir, path, signal) {

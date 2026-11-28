@@ -17,6 +17,7 @@
   "include": [
     "client/panel.tsx",
     "client/pdf-reader.tsx",
-    "client/pdfjs-asset.ts"
+    "client/pdfjs-asset.ts",
+    "client/paper-panel.tsx"
   ]
 }

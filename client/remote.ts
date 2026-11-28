@@ -81,6 +81,16 @@ export const MATHMODEL_REMOTE: TypertRemoteContribution = {
     endpoint('retainPdfLibrary', [input()]),
     endpoint('retainPdfFile', [input()]),
     endpoint('retainPdfSideBySide', [input()]),
+    // 0.15.0：本机文章翻译（自建 OCR + 块级翻译流水线，与上面的 RetainPDF 译文库无关）
+    endpoint('paperFolder', [input()]),
+    endpoint('paperConfigRead', [input()]),
+    endpoint('paperConfigWrite', [input()]),
+    endpoint('paperConfigProbe', [input()]),
+    endpoint('paperTasks', [input()]),
+    endpoint('paperResult', [input()]),
+    endpoint('paperDelete', [input()]),
+    endpoint('paperTranslate', [input()]),
+    endpoint('paperPdfFile', [input()]),
   ],
 }
 

@@ -1,0 +1,148 @@
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
+export const TARGET_LANGUAGES = ['zh', 'en'];
+export const TARGET_LANGUAGE_LABEL = {
+    zh: '中文',
+    en: '英文',
+};
+/**
+ * 分块大小（以 OCR 块个数计）。
+ *
+ * 太小会让模型失去上下文、术语前后不一致；太大则超出上下文窗口、单块失败代价高。
+ * 12 是 RetainPDF 自己的默认（classify_batch_size），跟着它走。
+ */
+export const BLOCK_BATCH_MIN = 4;
+export const BLOCK_BATCH_MAX = 40;
+/** OCR 并发页数上限。Paddle 那边有速率限制，开太大只会拿回 429。 */
+export const OCR_CONCURRENCY_MIN = 1;
+export const OCR_CONCURRENCY_MAX = 4;
+export const DEFAULT_CONFIG = {
+    paddleToken: '',
+    paddleBaseUrl: 'https://paddleocr.aistudio-app.com',
+    paddleModel: 'PaddleOCR-VL-1.6',
+    targetLanguage: 'zh',
+    provider: '',
+    model: '',
+    reasoningEffort: '',
+    blockBatchSize: 12,
+    translateConcurrency: 2,
+    glossary: '',
+    instructions: '',
+    lastFolder: '',
+};
+/**
+ * 插件数据目录。
+ *
+ * 优先 DSH_MATHMODEL_DATA_DIR（测试与多实例）；否则用 DSH profile 下的目录——
+ * 同一个 profile 的会话共享一份配置，符合「这是这台机器上的偏好」的直觉。
+ */
+export function dataDir(home = homedir(), env = process.env) {
+    const override = env.DSH_MATHMODEL_DATA_DIR;
+    if (typeof override === 'string' && override.trim().length > 0)
+        return override.trim();
+    return join(home, '.dsh', 'mathmodel');
+}
+export function configPath(home = homedir(), env = process.env) {
+    return join(dataDir(home, env), 'paper-translate.json');
+}
+function clampInteger(raw, min, max, fallback) {
+    const value = typeof raw === 'number' ? raw : Number(raw);
+    if (!Number.isFinite(value))
+        return fallback;
+    return Math.min(max, Math.max(min, Math.round(value)));
+}
+function text(raw, fallback) {
+    return typeof raw === 'string' ? raw : fallback;
+}
+/**
+ * 把任意读进来的对象收敛成合法配置。
+ *
+ * 每一处都回退到默认值而不是抛错：配置文件是用户手也能改的，写坏一个字不该让整个
+ * 「译文」页打不开——报错留到真正用的时候（比如 token 为空时发起翻译）。
+ */
+export function normalizeConfig(raw) {
+    const source = typeof raw === 'object' && raw !== null && !Array.isArray(raw)
+        ? raw
+        : {};
+    const language = text(source.targetLanguage, DEFAULT_CONFIG.targetLanguage);
+    return {
+        paddleToken: text(source.paddleToken, DEFAULT_CONFIG.paddleToken),
+        paddleBaseUrl: text(source.paddleBaseUrl, DEFAULT_CONFIG.paddleBaseUrl).trim() || DEFAULT_CONFIG.paddleBaseUrl,
+        paddleModel: text(source.paddleModel, DEFAULT_CONFIG.paddleModel).trim() || DEFAULT_CONFIG.paddleModel,
+        targetLanguage: TARGET_LANGUAGES.includes(language)
+            ? language
+            : DEFAULT_CONFIG.targetLanguage,
+        provider: text(source.provider, '').trim(),
+        model: text(source.model, '').trim(),
+        reasoningEffort: text(source.reasoningEffort, '').trim(),
+        blockBatchSize: clampInteger(source.blockBatchSize, BLOCK_BATCH_MIN, BLOCK_BATCH_MAX, DEFAULT_CONFIG.blockBatchSize),
+        translateConcurrency: clampInteger(source.translateConcurrency, OCR_CONCURRENCY_MIN, OCR_CONCURRENCY_MAX, DEFAULT_CONFIG.translateConcurrency),
+        glossary: text(source.glossary, ''),
+        instructions: text(source.instructions, ''),
+        lastFolder: text(source.lastFolder, ''),
+    };
+}
+/** 读配置；文件不存在或坏了都返回默认值（见 normalizeConfig 的取舍）。 */
+export async function readConfig(home = homedir(), env = process.env) {
+    try {
+        const raw = await readFile(configPath(home, env), 'utf8');
+        return normalizeConfig(JSON.parse(raw));
+    }
+    catch {
+        return { ...DEFAULT_CONFIG };
+    }
+}
+/**
+ * 写配置。先写临时文件再改名：面板里连续改几个选项时，写到一半崩掉不该留下半个 JSON。
+ */
+export async function writeConfig(next, home = homedir(), env = process.env) {
+    const normalized = normalizeConfig(next);
+    const path = configPath(home, env);
+    await mkdir(dirname(path), { recursive: true });
+    const temporary = `${path}.${process.pid}.tmp`;
+    await writeFile(temporary, `${JSON.stringify(normalized, null, 2)}\n`, 'utf8');
+    await rename(temporary, path);
+    return normalized;
+}
+/**
+ * 解析出这次翻译实际要用的模型。
+ *
+ * 配置里留空表示「跟随宿主当前模型」——这是默认，也是最省心的：用户在 DSH 里换模型，
+ * 插件跟着换，不用再维护第二份模型清单。
+ */
+export async function resolveModel(config, current) {
+    if (config.provider.length > 0 && config.model.length > 0) {
+        return {
+            provider: config.provider,
+            model: config.model,
+            ...(config.reasoningEffort.length === 0 ? {} : { reasoningEffort: config.reasoningEffort }),
+        };
+    }
+    const fallback = current();
+    if (fallback === undefined || fallback.provider.trim().length === 0 || fallback.model.trim().length === 0) {
+        throw new Error('没有可用的翻译模型：请先在 DSH 里选择模型，或在翻译设置里指定 provider 与 model');
+    }
+    return fallback;
+}
+/**
+ * 解析术语表。「原文=译法」一行一条，# 开头是注释。
+ * 解不出等号的整行忽略，不报错——术语表是顺手写的，不该因为一行打错就翻不了。
+ */
+export function parseGlossary(raw) {
+    const entries = [];
+    for (const line of raw.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (trimmed.length === 0 || trimmed.startsWith('#'))
+            continue;
+        const index = trimmed.indexOf('=');
+        if (index <= 0)
+            continue;
+        const term = trimmed.slice(0, index).trim();
+        const translation = trimmed.slice(index + 1).trim();
+        if (term.length === 0 || translation.length === 0)
+            continue;
+        entries.push({ term, translation });
+    }
+    return entries;
+}

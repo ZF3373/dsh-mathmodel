@@ -1,3 +1,5 @@
+import { readFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import type { Context } from '@deepseek-ai/cordis'
 import { ToolArgsError, type ToolDefinition, type ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { principalOf, Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
@@ -6,6 +8,10 @@ import { probeWorkspace } from '../probe.js'
 import { RESEARCH_DEFAULTS, researchOptions, type ResearchOptions, type ToolOptions } from '../tools/shared.js'
 import { createWorkspaceFile, deleteWorkspaceFile, readWorkspaceText, renameWorkspaceFile, writeWorkspaceText } from './files.js'
 import { ensureRetainPdfSideBySide, listRetainPdfLibrary, readRetainPdfFile } from '../retainpdf.js'
+import { DEFAULT_CONFIG, readConfig, writeConfig, type PaperTranslateConfig } from '../paper/config.js'
+import { FolderError, listFolder, resolvePaperFile } from '../paper/folder.js'
+import { probePaddleToken } from '../paper/paddle.js'
+import { deleteTask, listTasks, readResult, readTask, runPaperTranslation } from '../paper/tasks.js'
 import { continueTranslation } from './translate.js'
 import { runReview, reviewFixTasks } from './review.js'
 import { replanFigure } from './figure.js'
@@ -14,6 +20,11 @@ import { checkNovelty, registerPapers, searchLiterature } from './novelty.js'
 import { bindExperiment, experimentBoard, experimentNotes, planExperiments, reopenExperiment, stepExperiment } from './experiment.js'
 
 const NAMESPACE = 'mathmodel'
+
+/** 配置与任务数据落在用户主目录下（见 src/paper/config.ts 的 dataDir）。 */
+function homeDir(): string {
+  return process.env.USERPROFILE ?? process.env.HOME ?? homedir()
+}
 const DEFAULT_OPTIONS: ToolOptions = {
   valueMatchDigits: 4,
   listLimit: 6,
@@ -216,6 +227,180 @@ export class MathModelRemote extends TypertRemoteService {
       const file = await ensureRetainPdfSideBySide({ dataDir }, jobId, current)
       if (file === null) return null
       return { path: file.path, base64: Buffer.from(file.bytes).toString('base64') }
+    }, signal)
+  }
+
+  /**
+   * 「本机文章」：列出一个文件夹里的 PDF。
+   * 与 RetainPDF 译文库完全独立——那边读它自己的数据目录，这边读用户选的任意文件夹。
+   */
+  @Remote
+  paperFolder(input: unknown, signal: AbortSignal): Promise<unknown> {
+    const options = objectInput(input)
+    const path = options.path
+    if (typeof path !== 'string') {
+      throw new RemoteError('mathmodel/invalid-args', 'path 必须是字符串', { violations: ['path 必须是字符串'] })
+    }
+    return this.fileOperation(async (current) => {
+      signal.throwIfAborted()
+      try {
+        return await listFolder(path)
+      } catch (error) {
+        if (error instanceof FolderError) {
+          // 把 code 带出去：面板要区分「不存在 / 没权限 / 不是文件夹」给不同提示。
+          throw new RemoteError('mathmodel/failed', error.message, { code: `FOLDER_${error.code.toUpperCase().replace(/-/g, '_')}` })
+        }
+        throw error
+      }
+    }, signal)
+  }
+
+  /** 读翻译配置（含 token 是否已填，但**不回传 token 明文**给面板以外的调用方）。 */
+  @Remote
+  paperConfigRead(input: unknown, signal: AbortSignal): Promise<unknown> {
+    void input
+    return this.fileOperation(async (current) => {
+      current.throwIfAborted()
+      const config = await readConfig()
+      // token 只回一个「填了没有」的布尔：面板不需要看到它，避免日志/截图里泄漏。
+      const { paddleToken, ...rest } = config
+      return { ...rest, paddleTokenSet: paddleToken.trim().length > 0 }
+    }, signal)
+  }
+
+  /** 写翻译配置。只覆盖传进来的字段，没传的保持原值。 */
+  @Remote
+  paperConfigWrite(input: unknown, signal: AbortSignal): Promise<unknown> {
+    const options = objectInput(input)
+    return this.fileOperation(async (current) => {
+      current.throwIfAborted()
+      const existing = await readConfig()
+      const next: PaperTranslateConfig = { ...existing }
+      const strings: Array<keyof PaperTranslateConfig> = [
+        'paddleBaseUrl', 'paddleModel', 'provider', 'model', 'reasoningEffort',
+        'glossary', 'instructions', 'lastFolder',
+      ]
+      for (const key of strings) {
+        const value = options[key]
+        if (typeof value === 'string') (next[key] as string) = value
+      }
+      // token 用 null 表示「不要动」，空串表示「清掉」。
+      if (typeof options.paddleToken === 'string') next.paddleToken = options.paddleToken
+      if (options.targetLanguage === 'zh' || options.targetLanguage === 'en') next.targetLanguage = options.targetLanguage
+      if (typeof options.blockBatchSize === 'number') next.blockBatchSize = options.blockBatchSize
+      if (typeof options.translateConcurrency === 'number') next.translateConcurrency = options.translateConcurrency
+      const saved = await writeConfig(next)
+      const { paddleToken, ...rest } = saved
+      return { ...rest, paddleTokenSet: paddleToken.trim().length > 0 }
+    }, signal)
+  }
+
+  /** 试一下 Paddle token 能不能用。设置页的「测试连接」。 */
+  @Remote
+  paperConfigProbe(input: unknown, signal: AbortSignal): Promise<unknown> {
+    const options = objectInput(input)
+    return this.fileOperation(async (current) => {
+      current.throwIfAborted()
+      const config = await readConfig()
+      const token = typeof options.paddleToken === 'string' && options.paddleToken.length > 0
+        ? options.paddleToken
+        : config.paddleToken
+      const baseUrl = typeof options.paddleBaseUrl === 'string' && options.paddleBaseUrl.length > 0
+        ? options.paddleBaseUrl
+        : config.paddleBaseUrl
+      return await probePaddleToken({ baseUrl, token, signal: current })
+    }, signal)
+  }
+
+  /**
+   * 读一篇待翻译/正在看的 PDF 的字节（面板预览用）。
+   *
+   * 不复用 workspaceFiles：那是按工作区作用域读盘的，而用户选的文件夹通常在工作区之外。
+   * 这里自己校验路径（必须是存在的 .pdf），把字节以 base64 走线。
+   */
+  @Remote
+  paperPdfFile(input: unknown, signal: AbortSignal): Promise<unknown> {
+    const options = objectInput(input)
+    const path = options.path
+    if (typeof path !== 'string') {
+      throw new RemoteError('mathmodel/invalid-args', 'path 必须是字符串', { violations: ['path 必须是字符串'] })
+    }
+    return this.fileOperation(async (current) => {
+      current.throwIfAborted()
+      const file = await resolvePaperFile(path)
+      const data = await readFile(file.path)
+      return { name: file.name, base64: Buffer.from(data).toString('base64') }
+    }, signal)
+  }
+
+  /** 现有翻译任务列表（最新在前）。 */
+  @Remote
+  paperTasks(input: unknown, signal: AbortSignal): Promise<unknown> {
+    void input
+    return this.fileOperation(async (current) => {
+      current.throwIfAborted()
+      return { tasks: await listTasks(homeDir(), process.env) }
+    }, signal)
+  }
+
+  /** 读一条任务的译文结果。 */
+  @Remote
+  paperResult(input: unknown, signal: AbortSignal): Promise<unknown> {
+    const options = objectInput(input)
+    const id = options.id
+    if (typeof id !== 'string') {
+      throw new RemoteError('mathmodel/invalid-args', 'id 必须是字符串', { violations: ['id 必须是字符串'] })
+    }
+    return this.fileOperation(async (current) => {
+      current.throwIfAborted()
+      return await readResult(homeDir(), process.env, id)
+    }, signal)
+  }
+
+  /** 删一条任务记录（不动源 PDF）。 */
+  @Remote
+  paperDelete(input: unknown, signal: AbortSignal): Promise<unknown> {
+    const options = objectInput(input)
+    const id = options.id
+    if (typeof id !== 'string') {
+      throw new RemoteError('mathmodel/invalid-args', 'id 必须是字符串', { violations: ['id 必须是字符串'] })
+    }
+    return this.fileOperation(async (current) => {
+      current.throwIfAborted()
+      return { deleted: await deleteTask(homeDir(), process.env, id) }
+    }, signal)
+  }
+
+  /**
+   * 发起翻译：OCR → 块级翻译 → 落盘，一路同步跑完再返回。
+   *
+   * 为什么不做成后台任务 + 轮询：面板发起后要的就是「等一下，然后看到结果」，
+   * 而 Remote 调用本身支持长耗时（宿主侧没有短超时）。中途进度通过 task.json
+   * 落盘，面板可以边刷 `paperTasks` 边看——但即便它不刷，调用返回时也一定能拿到终态。
+   */
+  @Remote
+  paperTranslate(input: unknown, signal: AbortSignal): Promise<unknown> {
+    const options = objectInput(input)
+    const path = options.path
+    if (typeof path !== 'string' || path.trim().length === 0) {
+      throw new RemoteError('mathmodel/invalid-args', 'path 必须是字符串', { violations: ['path 必须是字符串'] })
+    }
+    return this.fileOperation(async (current) => {
+      current.throwIfAborted()
+      // 先确认文件本身没问题，避免把错误拖到 OCR 才暴露。
+      await resolvePaperFile(path)
+      const task = await runPaperTranslation({
+        ctx: this.ctx,
+        path,
+        signal: current,
+        currentModel: () => {
+          const service = this.ctx.get('agentDefaultModel') as
+            | { currentSelection?: () => { provider: string; model: string; reasoningEffort?: string } }
+            | undefined
+          return service?.currentSelection?.()
+        },
+      })
+      return task
     }, signal)
   }
 
