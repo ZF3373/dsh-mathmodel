@@ -82,6 +82,8 @@ type WorkspacesService = {
       items?: Array<{ workspaceId?: string; cwd?: string; path?: string; directory?: string; name?: string }>
     }
   }
+  /** 宿主工作区控制器：把选定的目录收编为真实工作区（与宿主选择器同一条路）。 */
+  create?: (input: { path: string }) => Promise<{ workspaceId: string }>
 }
 
 type WorkspaceEntry = { name?: string; type?: string }
@@ -121,6 +123,8 @@ type MethodCall = <T>(method: string, args: unknown[]) => Promise<T>
 
 type UiWorkspaceService = {
   startSession: (workspaceId: string | undefined, options?: { prompt?: string; whenDraftExists?: string }) => unknown
+  /** 宿主原生目录选择器；纯 Web 等没有桌面选择器的部署里缺省，退回手填路径。 */
+  pickDirectory?: () => Promise<string | null>
 }
 
 type PanelContext = {
@@ -1002,12 +1006,16 @@ type PackageResult = { mode: 'submission' | 'backup'; path: string; bytes: numbe
 type ExportEntry = { path: string; bytes: number; modifiedAt: string }
 type FigureVersion = { id: string; createdAt: number; bytes: number; hasCode: boolean }
 
-/** 会话在但工作区没绑：初始化没有落盘位置，先指路绑定，不给点了必报错的按钮。 */
-function NoWorkspaceNote(): React.ReactElement {
+/** 会话在但工作区没绑：初始化没有落盘位置，面板自带绑定入口，不依赖宿主chrome找不找得到。 */
+function NoWorkspaceNote({ api }: { api: PanelApi }): React.ReactElement {
   return (
     <div style={{ padding: 24, fontSize: 13, opacity: 0.7 }}>
       当前会话没有绑定工作区。一键初始化需要一个项目目录作为落盘位置：
-      在会话输入框的工作区菜单里选择项目目录（或点宿主提示条上的「打开工作区」），绑定后回到本页即可初始化。
+      点下方按钮选择目录（宿主原生选择器，不可用时手填路径），插件会建好工作区并打开它的会话；
+      也可以在会话输入框的工作区菜单或侧栏「工作区」分组里绑定。
+      <div style={{ marginTop: 16 }}>
+        <ActionButton label="绑定工作区" primary onClick={() => void api.bindWorkspace()} />
+      </div>
     </div>
   )
 }
@@ -1031,7 +1039,7 @@ function OverviewPanel({ model, api, track, pipeline }: { model: PanelModel; api
   if (model.kind === 'no-session') {
     return <div style={{ padding: 24, fontSize: 13, opacity: 0.7 }}>还没有可用的会话。先在左侧新建一个会话，把项目目录设为工作区，再回到这个面板。</div>
   }
-  if (model.kind === 'no-workspace') return <NoWorkspaceNote />
+  if (model.kind === 'no-workspace') return <NoWorkspaceNote api={api} />
   if (model.kind === 'no-project') {
     return (
       <div style={{ padding: 24, fontSize: 13, opacity: 0.7 }}>
@@ -2456,7 +2464,7 @@ function PipelinePanel({ model, api }: { model: PipelineModel; api: PanelApi }) 
   if (model.kind === 'no-session') {
     return <div style={{ padding: 24, fontSize: 13, opacity: 0.7 }}>还没有可用的会话。先新建一个以项目目录为工作区的会话。</div>
   }
-  if (model.kind === 'no-workspace') return <NoWorkspaceNote />
+  if (model.kind === 'no-workspace') return <NoWorkspaceNote api={api} />
   if (model.kind === 'no-project') {
     return (
       <div style={{ padding: 24, fontSize: 13, opacity: 0.7 }}>
@@ -3056,7 +3064,7 @@ function ResearchPanel({ model, api }: { model: ResearchModel; api: PanelApi }) 
   if (model.kind === 'no-session') {
     return <div style={{ padding: 24, fontSize: 13, opacity: 0.7 }}>还没有可用的会话。先新建一个以项目目录为工作区的会话。</div>
   }
-  if (model.kind === 'no-workspace') return <NoWorkspaceNote />
+  if (model.kind === 'no-workspace') return <NoWorkspaceNote api={api} />
   if (model.kind === 'no-project') {
     return (
       <div style={{ padding: 24, fontSize: 13, opacity: 0.7 }}>
@@ -3158,7 +3166,7 @@ function LabPanel({ model, api }: { model: LabModel; api: PanelApi }) {
   if (model.kind === 'no-session') {
     return <div style={{ padding: 24, fontSize: 13, opacity: 0.7 }}>还没有可用的会话。先新建一个以项目目录为工作区的会话。</div>
   }
-  if (model.kind === 'no-workspace') return <NoWorkspaceNote />
+  if (model.kind === 'no-workspace') return <NoWorkspaceNote api={api} />
   if (model.kind === 'no-project') {
     return (
       <div style={{ padding: 24, fontSize: 13, opacity: 0.7 }}>
@@ -3271,6 +3279,8 @@ type PanelApi = {
   lab: () => Promise<LabModel>
   explorer: ExplorerApi
   startInit: () => Promise<void>
+  /** 未绑工作区时的面板内入口：选目录 → 建工作区 → 打开它的会话。 */
+  bindWorkspace: () => Promise<void>
   /** 初始化后的配置入口：改标题 / 语言 / 赛事 / 子问题数，重新走 init 合并配置（骨架不重建）。 */
   editProjectSettings: (project: ProjectConfig) => void
   startCheck: () => void
@@ -3664,7 +3674,10 @@ function MathModelPanel(props: PanelProps) {
       )}
       {view === 'files' && sessionId !== null && model?.kind === 'no-workspace' && (
         <div style={{ flexShrink: 0, padding: '6px 10px', ...mutedStyle, borderTop: '1px solid rgba(127,127,127,0.25)' }}>
-          当前会话没有绑定工作区：在会话输入框的工作区菜单里选择项目目录后，文件树会出现。
+          当前会话没有绑定工作区：点右侧按钮选择目录绑定后，文件树会出现。
+          <span style={{ marginLeft: 12 }}>
+            <ActionButton label="绑定工作区" onClick={() => void props.api.bindWorkspace()} />
+          </span>
         </div>
       )}
       {form !== null && <FormDialog request={form} />}
@@ -4022,6 +4035,45 @@ export async function apply(outer: PanelContext): Promise<() => Promise<void>> {
               )
             }),
           )
+        } catch (error) {
+          runtime.notifyError(error)
+        }
+      },
+      /**
+       * 未绑工作区时的面板内绑定入口：宿主原生目录选择器选路径（没有选择器的部署
+       * 退回手填），workspaces.create 收编为真实工作区，再 startSession 打开它的会话——
+       * 与宿主选择器同一条路，不依赖宿主 chrome 里找不找得到的入口。
+       * 会话的工作区在创建时定死，所以绑定后开的是新会话，旧草稿会话保持原样。
+       */
+      bindWorkspace: async () => {
+        try {
+          const picker = ctx.uiWorkspace.pickDirectory
+          let path: string | null
+          if (typeof picker === 'function') {
+            path = await picker.call(ctx.uiWorkspace)
+            // 原生选择器里取消就是放弃本次绑定，不再弹手填表单打扰。
+            if (path === null) return
+          } else {
+            const values = await runtime.ask('绑定工作区', [
+              { name: 'path', label: '项目目录绝对路径', required: true, placeholder: 'D:\\projects\\my-paper' },
+            ])
+            if (values === null) return
+            path = values.path
+          }
+          const dir = (path ?? '').trim()
+          if (dir === '') {
+            runtime.notifyError('目录不能为空')
+            return
+          }
+          const create = ctx.workspaces.create
+          if (typeof create !== 'function') {
+            runtime.notifyError('宿主没有工作区创建服务，请在侧栏「工作区」分组里添加')
+            return
+          }
+          runtime.notifyBusy('正在绑定工作区…')
+          const workspace = await create.call(ctx.workspaces, { path: dir })
+          runtime.notify(`工作区已绑定：${dir}，正在打开它的会话`)
+          ctx.uiWorkspace.startSession(workspace.workspaceId)
         } catch (error) {
           runtime.notifyError(error)
         }
