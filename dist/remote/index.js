@@ -37,6 +37,7 @@ import { homedir } from 'node:os';
 import { ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { principalOf, Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol';
 import { MathModelError } from '../errors.js';
+import { readProject } from '../project.js';
 import { probeWorkspace } from '../probe.js';
 import { RESEARCH_DEFAULTS, researchOptions } from '../tools/shared.js';
 import { createWorkspaceFile, deleteWorkspaceFile, readWorkspaceText, renameWorkspaceFile, writeWorkspaceText } from './files.js';
@@ -48,7 +49,9 @@ import { deleteTask, listTasks, readResult, readTask, runPaperTranslation, taskI
 import { addFolder, readLibrary, removeFolder } from '../paper/library.js';
 import { continueTranslation } from './translate.js';
 import { runReview, reviewFixTasks } from './review.js';
-import { replanFigure } from './figure.js';
+import { listFigureVersions, replanFigure, restoreFigureVersion } from './figure.js';
+import { listExports, packageProject } from './package.js';
+import { paperStats } from '../stats.js';
 import { compileCheck } from './compile.js';
 import { generateIdeas, readIdeaBoard, refineIdea, removeIdea, rankIdeas } from './ideation.js';
 import { checkNovelty, registerPapers, searchLiterature } from './novelty.js';
@@ -70,6 +73,7 @@ const DEFAULT_OPTIONS = {
     untrackedMinDigits: 5,
     maxReviewRounds: 4,
     reviewPassScore: 80,
+    contestPageLimit: 20,
     ...RESEARCH_DEFAULTS,
 };
 function objectInput(value) {
@@ -159,6 +163,11 @@ let MathModelRemote = (() => {
     let _experimentNotes_decorators;
     let _reopenExperiment_decorators;
     let _reviewFixTasks_decorators;
+    let _packageProject_decorators;
+    let _exportsList_decorators;
+    let _figureVersions_decorators;
+    let _figureRestore_decorators;
+    let _paperStats_decorators;
     return class MathModelRemote extends _classSuper {
         static {
             const _metadata = typeof Symbol === "function" && Symbol.metadata ? Object.create(_classSuper[Symbol.metadata] ?? null) : void 0;
@@ -222,6 +231,11 @@ let MathModelRemote = (() => {
             _experimentNotes_decorators = [Remote];
             _reopenExperiment_decorators = [Remote];
             _reviewFixTasks_decorators = [Remote];
+            _packageProject_decorators = [Remote];
+            _exportsList_decorators = [Remote];
+            _figureVersions_decorators = [Remote];
+            _figureRestore_decorators = [Remote];
+            _paperStats_decorators = [Remote];
             __esDecorate(this, null, _init_decorators, { kind: "method", name: "init", static: false, private: false, access: { has: obj => "init" in obj, get: obj => obj.init }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _guide_decorators, { kind: "method", name: "guide", static: false, private: false, access: { has: obj => "guide" in obj, get: obj => obj.guide }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _record_decorators, { kind: "method", name: "record", static: false, private: false, access: { has: obj => "record" in obj, get: obj => obj.record }, metadata: _metadata }, null, _instanceExtraInitializers);
@@ -282,6 +296,11 @@ let MathModelRemote = (() => {
             __esDecorate(this, null, _experimentNotes_decorators, { kind: "method", name: "experimentNotes", static: false, private: false, access: { has: obj => "experimentNotes" in obj, get: obj => obj.experimentNotes }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _reopenExperiment_decorators, { kind: "method", name: "reopenExperiment", static: false, private: false, access: { has: obj => "reopenExperiment" in obj, get: obj => obj.reopenExperiment }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _reviewFixTasks_decorators, { kind: "method", name: "reviewFixTasks", static: false, private: false, access: { has: obj => "reviewFixTasks" in obj, get: obj => obj.reviewFixTasks }, metadata: _metadata }, null, _instanceExtraInitializers);
+            __esDecorate(this, null, _packageProject_decorators, { kind: "method", name: "packageProject", static: false, private: false, access: { has: obj => "packageProject" in obj, get: obj => obj.packageProject }, metadata: _metadata }, null, _instanceExtraInitializers);
+            __esDecorate(this, null, _exportsList_decorators, { kind: "method", name: "exportsList", static: false, private: false, access: { has: obj => "exportsList" in obj, get: obj => obj.exportsList }, metadata: _metadata }, null, _instanceExtraInitializers);
+            __esDecorate(this, null, _figureVersions_decorators, { kind: "method", name: "figureVersions", static: false, private: false, access: { has: obj => "figureVersions" in obj, get: obj => obj.figureVersions }, metadata: _metadata }, null, _instanceExtraInitializers);
+            __esDecorate(this, null, _figureRestore_decorators, { kind: "method", name: "figureRestore", static: false, private: false, access: { has: obj => "figureRestore" in obj, get: obj => obj.figureRestore }, metadata: _metadata }, null, _instanceExtraInitializers);
+            __esDecorate(this, null, _paperStats_decorators, { kind: "method", name: "paperStats", static: false, private: false, access: { has: obj => "paperStats" in obj, get: obj => obj.paperStats }, metadata: _metadata }, null, _instanceExtraInitializers);
             if (_metadata) Object.defineProperty(this, Symbol.metadata, { enumerable: true, configurable: true, writable: true, value: _metadata });
         }
         config = __runInitializers(this, _instanceExtraInitializers);
@@ -770,6 +789,34 @@ let MathModelRemote = (() => {
         research(signal) {
             signal.throwIfAborted();
             return researchOptions(this.config.options ?? DEFAULT_OPTIONS);
+        }
+        // ── 0.23.0：交稿打包 / 项目备份 / 图表历史版本 / 篇幅统计 ─────────────────
+        /** 打包参赛材料或备份整个项目，产物落 exports/，面板文件树可见。 */
+        packageProject(projectDir, mode, signal) {
+            if (mode !== 'submission' && mode !== 'backup') {
+                return Promise.reject(new RemoteError('mathmodel/invalid-args', 'mode 必须是 submission 或 backup', { violations: ['mode 必须是 submission 或 backup'] }));
+            }
+            return this.fileOperation((current) => packageProject(projectDir, mode, current), signal);
+        }
+        /** exports/ 里已有的压缩包，新到旧。 */
+        exportsList(projectDir, signal) {
+            return this.fileOperation((current) => listExports(projectDir, current), signal);
+        }
+        /** 某张图的历史备份列表（「换画法」留下的原图原代码）。 */
+        figureVersions(projectDir, path, signal) {
+            return this.fileOperation((current) => listFigureVersions(projectDir, path, current), signal);
+        }
+        /** 恢复图表到某个历史版本；当前状态先再备份一份，恢复可反悔。 */
+        figureRestore(projectDir, path, version, signal) {
+            return this.fileOperation((current) => restoreFigureVersion(projectDir, path, version, current), signal);
+        }
+        /** 论文篇幅：源文件字数 + 编译产物页数 + 竞赛页数上限提醒。 */
+        paperStats(projectDir, signal) {
+            const limit = (this.config.options ?? DEFAULT_OPTIONS).contestPageLimit ?? 20;
+            return this.fileOperation(async (current) => {
+                const project = await readProject(projectDir, current);
+                return paperStats(projectDir, project, limit, current);
+            }, signal);
         }
     };
 })();

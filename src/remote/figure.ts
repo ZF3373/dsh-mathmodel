@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { copyFile, mkdir, rm, stat } from 'node:fs/promises'
+import { copyFile, mkdir, readdir, rm, stat } from 'node:fs/promises'
 import { basename, dirname, extname, join, posix } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
@@ -120,4 +120,99 @@ export async function replanFigure(ctx: Context, projectDir: string, figurePath:
   }
 
   return { figure: figure.relative, code: code.relative, backup: backupRoot, provider: generated.provider, model: generated.model }
+}
+
+// ── 历史版本（0.23.0）─────────────────────────────────────────────────────
+// 「换画法」每次都会把原图原代码留进 .mma/backups/figure-<时间戳>-<id>/，
+// 这里把那份备份变成面板可见、可预览、可恢复的版本链（对标 ModexAgent 的版本比对）。
+
+export type FigureVersion = {
+  /** 备份目录名，恢复时原样传回。 */
+  id: string
+  /** 备份目录名里的时间戳（毫秒）。 */
+  createdAt: number
+  bytes: number
+  hasCode: boolean
+}
+
+const BACKUP_ID = /^figure-(\d+)-[A-Za-z0-9-]+$/
+
+function figureCodeRel(project: { dirs: { code: string } }, figureTarget: string): string {
+  return posix.join(project.dirs.code, 'figures', `${basename(figureTarget, extname(figureTarget))}.py`)
+}
+
+/** 列出某张图的全部历史备份，新到旧；没有备份返回空数组。 */
+export async function listFigureVersions(projectDir: string, figurePath: string, signal?: AbortSignal): Promise<FigureVersion[]> {
+  const project = await readProject(projectDir, signal)
+  const figure = await resolveWorkspaceFile(projectDir, figurePath, signal)
+  const codeRel = figureCodeRel(project, figure.target)
+  const backupsRoot = join(figure.root, '.mma', 'backups')
+  let entries
+  try {
+    entries = await readdir(backupsRoot, { withFileTypes: true })
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+    throw error
+  }
+  const out: FigureVersion[] = []
+  for (const entry of entries) {
+    signal?.throwIfAborted()
+    if (!entry.isDirectory() || !BACKUP_ID.test(entry.name)) continue
+    const info = await stat(join(backupsRoot, entry.name, figure.relative)).catch(() => null)
+    if (info === null || !info.isFile()) continue
+    const codeInfo = await stat(join(backupsRoot, entry.name, codeRel)).catch(() => null)
+    out.push({
+      id: entry.name,
+      createdAt: Number(BACKUP_ID.exec(entry.name)?.[1] ?? 0),
+      bytes: info.size,
+      hasCode: codeInfo !== null && codeInfo.isFile(),
+    })
+  }
+  out.sort((a, b) => b.createdAt - a.createdAt)
+  return out.slice(0, 50)
+}
+
+/**
+ * 恢复到某个历史版本：先把当前图与代码再备份一份（恢复本身也可反悔），
+ * 再用备份覆盖当前。备份里有代码才动代码，不凭空创建。
+ */
+export async function restoreFigureVersion(
+  projectDir: string,
+  figurePath: string,
+  versionId: string,
+  signal?: AbortSignal,
+): Promise<{ restored: string; code: string | null; backup: string }> {
+  if (!BACKUP_ID.test(versionId)) {
+    throw new RemoteError('mathmodel/invalid-args', '非法的版本编号', { violations: ['版本编号必须是 figure-<时间戳>-<id>'] })
+  }
+  const project = await readProject(projectDir, signal)
+  const figure = await resolveWorkspaceFile(projectDir, figurePath, signal)
+  const backupFig = join(figure.root, '.mma', 'backups', versionId, figure.relative)
+  const backupInfo = await stat(backupFig).catch(() => null)
+  if (backupInfo === null || !backupInfo.isFile()) {
+    throw new RemoteError('mathmodel/invalid-args', '该历史版本里没有这张图', { violations: [`备份缺失：${versionId}`] })
+  }
+  const codeRel = figureCodeRel(project, figure.target)
+  const backupCode = join(figure.root, '.mma', 'backups', versionId, codeRel)
+  const hasCode = (await stat(backupCode).catch(() => null))?.isFile() === true
+
+  const newRoot = `.mma/backups/figure-${Date.now()}-${randomUUID()}`
+  const currentInfo = await stat(figure.target).catch(() => null)
+  if (currentInfo !== null && currentInfo.isFile()) {
+    await mkdir(join(figure.root, dirname(posix.join(newRoot, figure.relative))), { recursive: true })
+    await copyFile(figure.target, join(figure.root, newRoot, figure.relative))
+    const currentCode = join(figure.root, codeRel)
+    if ((await stat(currentCode).catch(() => null))?.isFile() === true) {
+      await mkdir(join(figure.root, dirname(posix.join(newRoot, codeRel))), { recursive: true })
+      await copyFile(currentCode, join(figure.root, newRoot, codeRel))
+    }
+  }
+
+  await mkdir(dirname(figure.target), { recursive: true })
+  await copyFile(backupFig, figure.target)
+  if (hasCode) {
+    await mkdir(dirname(join(figure.root, codeRel)), { recursive: true })
+    await copyFile(backupCode, join(figure.root, codeRel))
+  }
+  return { restored: figure.relative, code: hasCode ? codeRel : null, backup: newRoot }
 }

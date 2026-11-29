@@ -35,6 +35,8 @@ export interface Config {
   reviewReflections: number
   /** Semantic Scholar API key，可选；没有也能用（限速更严） */
   s2ApiKey: string
+  /** 竞赛论文参考页数上限；超出仅提醒，不当错误（各赛事规则不同，部署方可覆盖） */
+  contestPageLimit: number
 }
 
 export type LiteratureEngine = 'semanticscholar' | 'openalex'
@@ -63,4 +65,5 @@ export const Config: Schema<Config> = Schema.object({
   reviewEnsemble: Schema.number().min(1).max(5).default(3),
   reviewReflections: Schema.number().min(1).max(5).default(2),
   s2ApiKey: Schema.string().default(''),
+  contestPageLimit: Schema.number().min(5).max(100).default(20),
 })

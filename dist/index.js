@@ -34,6 +34,7 @@ export function apply(ctx, config) {
         reviewEnsemble: config.reviewEnsemble,
         reviewReflections: config.reviewReflections,
         s2ApiKey: config.s2ApiKey,
+        contestPageLimit: config.contestPageLimit,
     };
     const tools = [
         initTool(options),

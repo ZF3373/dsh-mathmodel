@@ -40,6 +40,7 @@ export function apply(ctx: Context, config: Config) {
     reviewEnsemble: config.reviewEnsemble,
     reviewReflections: config.reviewReflections,
     s2ApiKey: config.s2ApiKey,
+    contestPageLimit: config.contestPageLimit,
   }
   const tools: ToolDefinition[] = [
     initTool(options),

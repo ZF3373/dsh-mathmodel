@@ -40,6 +40,7 @@ export { IntakeCard }
 export { TranslateLibraryPanel }
 export type { PaperApi as PaperPanelApi, PaperConfig as PaperPanelConfig, PaperTask as PaperPanelTask }
 import { PDFJS_LIB, PDFJS_WORKER_GZIP_BASE64 } from './pdfjs-asset.js'
+import { FlowPanel } from './flow-editor.js'
 
 /** 客户端服务的最小结构面。字段名以官方客户端为准，缺一律按不可用降级。 */
 type SlotsService = {
@@ -981,7 +982,39 @@ function NoticeBar({ notice, onDismiss }: { notice: NonNullable<PanelNotice>; on
 
 // ── 总览视图 ────────────────────────────────────────────────────────────────
 
+/** 0.23.0：篇幅统计端点返回（对标 ModexAgent 的字数 / 页数 / 超限提醒）。 */
+type PaperStats = {
+  loaded: boolean
+  chars: number
+  cjkChars: number
+  latinWords: number
+  files: { file: string; chars: number }[]
+  pdfPath: string | null
+  pdfPages: number | null
+  pageLimit: number
+  overLimit: boolean
+}
+
+type PackageResult = { mode: 'submission' | 'backup'; path: string; bytes: number; fileCount: number; skipped: string[] }
+type ExportEntry = { path: string; bytes: number; modifiedAt: string }
+type FigureVersion = { id: string; createdAt: number; bytes: number; hasCode: boolean }
+
 function OverviewPanel({ model, api, track, pipeline }: { model: PanelModel; api: PanelApi; track: Track; pipeline: PipelineModel | null }) {
+  const [stats, setStats] = React.useState<PaperStats | null>(null)
+  const [exports, setExports] = React.useState<ExportEntry[] | null>(null)
+  React.useEffect(() => {
+    if (model.kind !== 'ok') {
+      setStats(null)
+      setExports(null)
+      return undefined
+    }
+    let alive = true
+    api.paperStats().then((value) => alive && setStats(value)).catch(() => alive && setStats(null))
+    api.listExports().then((value) => alive && setExports(value)).catch(() => alive && setExports([]))
+    return () => {
+      alive = false
+    }
+  }, [api, model])
   if (model.kind === 'no-session') {
     return <div style={{ padding: 24, fontSize: 13, opacity: 0.7 }}>还没有可用的会话。先在左侧新建一个会话，把项目目录设为工作区，再回到这个面板。</div>
   }
@@ -1115,6 +1148,50 @@ function OverviewPanel({ model, api, track, pipeline }: { model: PanelModel; api
       )}
 
       <div style={cardStyle}>
+        <p style={titleStyle}>交稿与备份</p>
+        <div style={{ ...rowStyle, ...mutedStyle }}>
+          {stats === null ? (
+            <span>篇幅读取中…</span>
+          ) : !stats.loaded ? (
+            <span>论文主文件还没建，先初始化或补齐论文源</span>
+          ) : (
+            <>
+              <span>全文 {stats.chars} 字</span>
+              <span>·</span>
+              <span>PDF {stats.pdfPages === null ? '未编译' : `${stats.pdfPages} 页`}</span>
+              {track === 'contest' && (
+                <>
+                  <span>·</span>
+                  <span>参考上限 {stats.pageLimit} 页</span>
+                </>
+              )}
+              {stats.overLimit && (
+                <>
+                  <span>·</span>
+                  <span style={{ color: '#d4a017' }}>超出参考页数，仅提醒</span>
+                </>
+              )}
+            </>
+          )}
+        </div>
+        <div style={{ marginTop: 10, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <ActionButton label="打包参赛材料 (.zip)" primary onClick={() => api.packageProject('submission')} />
+          <ActionButton label="备份整个项目 (.zip)" onClick={() => api.packageProject('backup')} />
+        </div>
+        {exports !== null && exports.length > 0 && (
+          <div style={{ marginTop: 8 }}>
+            {exports.slice(0, 5).map((item) => (
+              <div key={item.path} style={{ ...rowStyle, fontSize: 12 }}>
+                <span style={{ ...monoStyle, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.path}</span>
+                <span style={mutedStyle}>{(item.bytes / 1048576).toFixed(1)} MB</span>
+              </div>
+            ))}
+            <p style={{ ...mutedStyle, margin: '4px 0 0' }}>压缩包在「文件」页 exports/ 目录里，可预览下载。</p>
+          </div>
+        )}
+      </div>
+
+      <div style={cardStyle}>
         <p style={titleStyle}>登记数值（results/registry.json）</p>
         {model.registryEntries.length === 0 ? (
           <p style={mutedStyle}>还没有登记。点击「登记数值」把要写进论文的结果写入登记表。</p>
@@ -1211,7 +1288,7 @@ type IntakeEntry = { kind: IntakeKind; path: string; name: string; bytes: number
 type ProbeItem = { id: string; label: string; ok: boolean; version: string | null; hint: string }
 type ProbeReport = { shellAvailable: boolean; items: ProbeItem[]; checkedAt: string }
 
-type ExplorerApi = {
+export type ExplorerApi = {
   gateway: WorkspaceFilesGateway | undefined
   session: () => string | null
   loadGroups: (signal?: AbortSignal) => Promise<{ sessionId: string; groups: FileGroup[] } | null>
@@ -2586,9 +2663,10 @@ function FigureCard({ item, api, onOpen, onAskAi, onReplan }: {
   )
 }
 
-function FiguresPanel({ explorer, load, onAskAi, onReplan }: {
+function FiguresPanel({ explorer, load, api, onAskAi, onReplan }: {
   explorer: ExplorerApi
   load: (signal?: AbortSignal) => Promise<{ sessionId: string; items: FigureItem[] } | null>
+  api: PanelApi
   onAskAi: (path: string) => void
   onReplan: (path: string) => void
 }) {
@@ -2596,6 +2674,15 @@ function FiguresPanel({ explorer, load, onAskAi, onReplan }: {
   const [lightbox, setLightbox] = React.useState<{ item: FigureItem; url: string } | null>(null)
   const [scale, setScale] = React.useState(1)
   const [tick, setTick] = React.useState(0)
+  const [versions, setVersions] = React.useState<{ path: string; items: FigureVersion[] } | null>(null)
+  const [versionPreview, setVersionPreview] = React.useState<{ id: string; url: string } | null>(null)
+
+  const openVersions = (path: string): void => {
+    api
+      .figureVersions(path)
+      .then((list) => setVersions({ path, items: list }))
+      .catch(() => setVersions({ path, items: [] }))
+  }
 
   React.useEffect(() => {
     let alive = true
@@ -2650,11 +2737,79 @@ function FiguresPanel({ explorer, load, onAskAi, onReplan }: {
               <span style={{ fontSize: 11 }}>{Math.round(scale * 100)}%</span>
               <ActionButton label="＋" small onClick={() => setScale((value) => Math.min(4, value + 0.25))} />
               <ActionButton label="换画法" primary small onClick={() => onReplan(lightbox.item.path)} />
+              <ActionButton label="历史版本" small onClick={() => openVersions(lightbox.item.path)} />
               <ActionButton label="关闭" small onClick={() => setLightbox(null)} />
             </div>
             <div style={{ overflow: 'auto', display: 'flex', justifyContent: 'center' }}>
               <img src={lightbox.url} alt={basename(lightbox.item.path)} style={{ width: `${100 * scale}%`, maxWidth: 'none', borderRadius: 6 }} />
             </div>
+          </div>
+        </div>
+      )}
+      {versions !== null && (
+        <div
+          onClick={() => { setVersions(null); setVersionPreview(null) }}
+          style={{ position: 'absolute', inset: 0, background: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1001, padding: 16 }}
+        >
+          <div
+            onClick={(event) => event.stopPropagation()}
+            style={{ display: 'flex', flexDirection: 'column', gap: 8, width: 'min(560px, 92%)', maxHeight: '86%', overflowY: 'auto', background: 'rgba(24,24,24,0.97)', color: '#fff', borderRadius: 10, padding: 14 }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span style={{ fontSize: 13, fontWeight: 600 }}>历史版本 · {basename(versions.path)}</span>
+              <span style={{ flex: 1 }} />
+              <ActionButton label="关闭" small onClick={() => { setVersions(null); setVersionPreview(null) }} />
+            </div>
+            {versions.items.length === 0 ? (
+              <p style={{ fontSize: 12, opacity: 0.7, margin: 0 }}>还没有历史备份：点「换画法」重绘一次后，原图与原代码会自动留档在这里。</p>
+            ) : (
+              versions.items.map((version) => (
+                <div key={version.id} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, borderTop: '1px solid rgba(255,255,255,0.12)', paddingTop: 6 }}>
+                  <span style={{ flex: 1 }}>
+                    {new Date(version.createdAt).toLocaleString()} · {(version.bytes / 1024).toFixed(0)} KB{version.hasCode ? ' · 含代码' : ''}
+                  </span>
+                  {FIGURE_IMAGE_EXT.test(versions.path) && (
+                    <ActionButton
+                      label="预览"
+                      small
+                      onClick={() => {
+                        explorer
+                          .readBinary(`.mma/backups/${version.id}/${versions.path}`, 8 * 1024 * 1024)
+                          .then((result) => {
+                            if (result === null || result.data.byteLength === 0) return
+                            const url = URL.createObjectURL(new Blob([result.data as unknown as BlobPart], { type: 'image/png' }))
+                            setVersionPreview((old) => {
+                              if (old !== null) URL.revokeObjectURL(old.url)
+                              return { id: version.id, url }
+                            })
+                          })
+                          .catch(() => undefined)
+                      }}
+                    />
+                  )}
+                  <ActionButton
+                    label="恢复"
+                    primary
+                    small
+                    onClick={() => {
+                      void api.restoreFigure(versions.path, version.id).then(() => {
+                        setTick((value) => value + 1)
+                        return api
+                          .figureVersions(versions.path)
+                          .then((list) => setVersions({ path: versions.path, items: list }))
+                          .catch(() => undefined)
+                      })
+                    }}
+                  />
+                </div>
+              ))
+            )}
+            {versionPreview !== null && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <span style={{ fontSize: 11, opacity: 0.7 }}>预览：{versionPreview.id}</span>
+                <img src={versionPreview.url} alt="历史版本预览" style={{ maxWidth: '100%', maxHeight: 320, objectFit: 'contain', borderRadius: 6 }} />
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -2666,7 +2821,7 @@ function FiguresPanel({ explorer, load, onAskAi, onReplan }: {
 
 // ── 研究与实验视图（0.7.0） ────────────────────────────────────────────────
 
-type ViewId = 'files' | 'pipeline' | 'research' | 'lab' | 'figures' | 'retain' | 'paper' | 'overview'
+type ViewId = 'files' | 'pipeline' | 'research' | 'lab' | 'figures' | 'flow' | 'retain' | 'paper' | 'overview'
 
 /**
  * 赛道：竞赛是「建模→编码→写作→校验」，科研是「综述→想法→新颖性→实验→写作→审稿」。
@@ -2684,8 +2839,8 @@ export const TRACK_LABEL: Record<Track, string> = { contest: '数模竞赛', res
 export const VIEWS_BY_TRACK: Record<Track, ViewId[]> = {
   // 「译文」是只读 RetainPDF 成品，「文章」是自己选文件夹自己翻——两个赛道都要，
   // 它们是同一件事的两条路径：别人翻好的，和自己要翻的。
-  contest: ['files', 'pipeline', 'figures', 'retain', 'paper', 'overview'],
-  research: ['files', 'pipeline', 'research', 'lab', 'figures', 'retain', 'paper', 'overview'],
+  contest: ['files', 'pipeline', 'figures', 'flow', 'retain', 'paper', 'overview'],
+  research: ['files', 'pipeline', 'research', 'lab', 'figures', 'flow', 'retain', 'paper', 'overview'],
 }
 
 /** 项目 kind → 赛道。缺省按科研，与宿主 defaultTemplate 同口径。 */
@@ -3126,6 +3281,14 @@ type PanelApi = {
   experimentNotes: () => void
   reopenExperiment: () => void
   replanFigure: (path: string) => void
+  /** 0.23.0：交稿打包 / 项目备份 / 图表历史版本 / 篇幅统计。 */
+  paperStats: () => Promise<PaperStats | null>
+  listExports: () => Promise<ExportEntry[]>
+  packageProject: (mode: 'submission' | 'backup') => void
+  figureVersions: (path: string) => Promise<FigureVersion[]>
+  restoreFigure: (path: string, version: string) => Promise<void>
+  /** 通用提示条入口：流程图编辑器这类自带 UI 的视图用它报成功。 */
+  notify: (text: string) => void
   /** 生效配置里的审稿达标线；读不到时回退 80 */
   passScore: () => number
   /** RetainPDF 译文来源（直读磁盘，不依赖它的后端进程）。 */
@@ -3321,7 +3484,7 @@ function MathModelPanel(props: PanelProps) {
       </span>
     ) : null
 
-  const VIEW_LABEL: Record<ViewId, string> = { files: '文件', pipeline: '流水线', research: '研究', lab: '实验', figures: '图表库', retain: '译文库', paper: '文章', overview: '总览' }
+  const VIEW_LABEL: Record<ViewId, string> = { files: '文件', pipeline: '流水线', research: '研究', lab: '实验', figures: '图表库', flow: '流程图', retain: '译文库', paper: '文章', overview: '总览' }
   // 右栏是窄列：第一行放标题与赛道，第二行放该赛道的等分视图条。
   // 宽度 < 420 时阶段条整行不渲染——总览里有同一份信息，窄列里挤成两行反而更难读。
   const showStageStrip = stageStrip !== null && (rootWidth === 0 || rootWidth >= 420)
@@ -3402,8 +3565,17 @@ function MathModelPanel(props: PanelProps) {
       <FiguresPanel
         explorer={props.api.explorer}
         load={props.api.figures}
+        api={props.api}
         onAskAi={props.api.explorer.askAi}
         onReplan={props.api.replanFigure}
+      />
+    )
+  } else if (view === 'flow') {
+    body = (
+      <FlowPanel
+        explorer={props.api.explorer}
+        project={model?.kind === 'ok' ? model.project : null}
+        notify={props.api.notify}
       />
     )
   } else if (view === 'retain') {
@@ -3922,6 +4094,54 @@ export async function apply(outer: PanelContext): Promise<() => Promise<void>> {
           })().catch((error: unknown) => runtime.notifyError(error))
         } catch (error) {
           runtime.notifyError(error)
+        }
+      },
+      /** 0.23.0：篇幅统计；没项目 / 读失败时返回 null，总览卡片据此降级显示。 */
+      paperStats: async () => {
+        try {
+          const projectDir = requireProjectDir(ctx)
+          return await call<PaperStats>('paperStats', [projectDir])
+        } catch {
+          return null
+        }
+      },
+      listExports: async () => {
+        try {
+          const projectDir = requireProjectDir(ctx)
+          return await call<ExportEntry[]>('exportsList', [projectDir])
+        } catch {
+          return []
+        }
+      },
+      packageProject: (mode) => {
+        try {
+          const projectDir = requireProjectDir(ctx)
+          runtime.notifyBusy(mode === 'submission' ? '正在打包参赛材料…' : '正在备份整个项目…')
+          runtime.run(call<PackageResult>('packageProject', [projectDir, mode]).then((result) => {
+            runtime.bump()
+            runtime.notify(`已生成 ${result.path}（${(result.bytes / 1048576).toFixed(1)} MB，${result.fileCount} 个文件），在「文件」页 exports/ 里可取`)
+          }))
+        } catch (error) {
+          runtime.notifyError(error)
+        }
+      },
+      figureVersions: async (path) => {
+        const projectDir = requireProjectDir(ctx)
+        return call<FigureVersion[]>('figureVersions', [projectDir, path])
+      },
+      notify: (text) => runtime.notify(text),
+      restoreFigure: (path, version) => {
+        try {
+          const projectDir = requireProjectDir(ctx)
+          const task = call<{ restored: string }>('figureRestore', [projectDir, path, version]).then((result) => {
+            runtime.bump()
+            runtime.notify(`已恢复 ${result.restored} 到历史版本（恢复前的状态也已备份，可再反悔）`)
+          })
+          runtime.run(task)
+          return task.catch(() => undefined)
+        } catch (error) {
+          runtime.notifyError(error)
+          return Promise.resolve()
         }
       },
       recordValue: () => {

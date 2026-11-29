@@ -22,4 +22,5 @@ export const Config = Schema.object({
     reviewEnsemble: Schema.number().min(1).max(5).default(3),
     reviewReflections: Schema.number().min(1).max(5).default(2),
     s2ApiKey: Schema.string().default(''),
+    contestPageLimit: Schema.number().min(5).max(100).default(20),
 });

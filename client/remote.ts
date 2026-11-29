@@ -107,6 +107,12 @@ export const MATHMODEL_REMOTE: TypertRemoteContribution = {
     endpoint('translationLibrary', [input()]),
     endpoint('translationLibraryAdd', [input()]),
     endpoint('translationLibraryRemove', [input()]),
+    // 0.23.0：交稿打包 / 项目备份 / 图表历史版本 / 篇幅统计（对标 ModexAgent 的交付与版本能力）
+    endpoint('packageProject', [projectDir(), text('mode')]),
+    endpoint('exportsList', [projectDir()]),
+    endpoint('figureVersions', [projectDir(), text('path')]),
+    endpoint('figureRestore', [projectDir(), text('path'), text('version')]),
+    endpoint('paperStats', [projectDir()]),
   ],
 }
 

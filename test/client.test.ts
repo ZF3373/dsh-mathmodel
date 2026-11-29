@@ -354,12 +354,12 @@ test('客户端半侧按右栏契约注册：tab 类型、正文、侧栏入口�
  * 赛道切分：竞赛与科研是两条不同的产物链，面板必须给出不同的视图集合。
  * 这几条断言防的是「又退化成两边一样」——那样加切换器等于白加。
  */
-test('赛道决定视图集合：竞赛五页、科研七页，交集顺序稳定', async () => {
+test('赛道决定视图集合：竞赛七页、科研九页，交集顺序稳定', async () => {
   const { VIEWS_BY_TRACK, trackOfKind, kindOfTrack, viewsForTrack } = await import('../client/panel.js')
   const contest = viewsForTrack('contest')
   const research = viewsForTrack('research')
-  assert.deepEqual(contest, ['files', 'pipeline', 'figures', 'retain', 'paper', 'overview'])
-  assert.deepEqual(research, ['files', 'pipeline', 'research', 'lab', 'figures', 'retain', 'paper', 'overview'])
+  assert.deepEqual(contest, ['files', 'pipeline', 'figures', 'flow', 'retain', 'paper', 'overview'])
+  assert.deepEqual(research, ['files', 'pipeline', 'research', 'lab', 'figures', 'flow', 'retain', 'paper', 'overview'])
   // 译文页两个赛道都有：竞赛读英文赛题、科研读英文文献，是同一件事。
   assert.ok(contest.includes('retain') && research.includes('retain'), '译文页应当两个赛道都有')
   // 「文章」页也是两个赛道都有：一个是读别人翻好的，一个是自己选文件夹自己翻。
@@ -370,7 +370,7 @@ test('赛道决定视图集合：竞赛五页、科研七页，交集顺序稳�
   assert.ok(!contest.includes('research'), '竞赛视图不该含「研究」页')
   assert.ok(!contest.includes('lab'), '竞赛视图不该含「实验」页')
   // 两边的公共页顺序一致，切赛道时页签不会跳位。
-  const shared = (list: string[]) => list.filter((name) => name === 'files' || name === 'pipeline' || name === 'figures' || name === 'retain' || name === 'paper' || name === 'overview')
+  const shared = (list: string[]) => list.filter((name) => name === 'files' || name === 'pipeline' || name === 'figures' || name === 'flow' || name === 'retain' || name === 'paper' || name === 'overview')
   assert.deepEqual(shared(contest), shared(research))
   // 常量表与函数视图同源，防止两处各写一份慢慢跑偏。
   assert.deepEqual(VIEWS_BY_TRACK.contest, contest)

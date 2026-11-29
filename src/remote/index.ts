@@ -4,6 +4,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { ToolArgsError, type ToolDefinition, type ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { principalOf, Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import { MathModelError } from '../errors.js'
+import { readProject } from '../project.js'
 import { probeWorkspace } from '../probe.js'
 import { RESEARCH_DEFAULTS, researchOptions, type ResearchOptions, type ToolOptions } from '../tools/shared.js'
 import { createWorkspaceFile, deleteWorkspaceFile, readWorkspaceText, renameWorkspaceFile, writeWorkspaceText } from './files.js'
@@ -15,7 +16,9 @@ import { deleteTask, listTasks, readResult, readTask, runPaperTranslation, taskI
 import { addFolder, readLibrary, removeFolder } from '../paper/library.js'
 import { continueTranslation } from './translate.js'
 import { runReview, reviewFixTasks } from './review.js'
-import { replanFigure } from './figure.js'
+import { listFigureVersions, replanFigure, restoreFigureVersion } from './figure.js'
+import { listExports, packageProject, type PackageMode } from './package.js'
+import { paperStats } from '../stats.js'
 import { compileCheck } from './compile.js'
 import { generateIdeas, readIdeaBoard, refineIdea, removeIdea, rankIdeas } from './ideation.js'
 import { checkNovelty, registerPapers, searchLiterature } from './novelty.js'
@@ -40,6 +43,7 @@ const DEFAULT_OPTIONS: ToolOptions = {
   untrackedMinDigits: 5,
   maxReviewRounds: 4,
   reviewPassScore: 80,
+  contestPageLimit: 20,
   ...RESEARCH_DEFAULTS,
 }
 
@@ -676,5 +680,44 @@ export class MathModelRemote extends TypertRemoteService {
   private research(signal: AbortSignal): ResearchOptions {
     signal.throwIfAborted()
     return researchOptions(this.config.options ?? DEFAULT_OPTIONS)
+  }
+
+  // ── 0.23.0：交稿打包 / 项目备份 / 图表历史版本 / 篇幅统计 ─────────────────
+
+  /** 打包参赛材料或备份整个项目，产物落 exports/，面板文件树可见。 */
+  @Remote
+  packageProject(projectDir: string, mode: string, signal: AbortSignal): Promise<unknown> {
+    if (mode !== 'submission' && mode !== 'backup') {
+      return Promise.reject(new RemoteError('mathmodel/invalid-args', 'mode 必须是 submission 或 backup', { violations: ['mode 必须是 submission 或 backup'] }))
+    }
+    return this.fileOperation((current) => packageProject(projectDir, mode as PackageMode, current), signal)
+  }
+
+  /** exports/ 里已有的压缩包，新到旧。 */
+  @Remote
+  exportsList(projectDir: string, signal: AbortSignal): Promise<unknown> {
+    return this.fileOperation((current) => listExports(projectDir, current), signal)
+  }
+
+  /** 某张图的历史备份列表（「换画法」留下的原图原代码）。 */
+  @Remote
+  figureVersions(projectDir: string, path: string, signal: AbortSignal): Promise<unknown> {
+    return this.fileOperation((current) => listFigureVersions(projectDir, path, current), signal)
+  }
+
+  /** 恢复图表到某个历史版本；当前状态先再备份一份，恢复可反悔。 */
+  @Remote
+  figureRestore(projectDir: string, path: string, version: string, signal: AbortSignal): Promise<unknown> {
+    return this.fileOperation((current) => restoreFigureVersion(projectDir, path, version, current), signal)
+  }
+
+  /** 论文篇幅：源文件字数 + 编译产物页数 + 竞赛页数上限提醒。 */
+  @Remote
+  paperStats(projectDir: string, signal: AbortSignal): Promise<unknown> {
+    const limit = (this.config.options ?? DEFAULT_OPTIONS).contestPageLimit ?? 20
+    return this.fileOperation(async (current) => {
+      const project = await readProject(projectDir, current)
+      return paperStats(projectDir, project, limit, current)
+    }, signal)
   }
 }

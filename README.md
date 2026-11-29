@@ -9,6 +9,28 @@
 >
 > 本包是 dsh 组合包（bundle），被 profile 列出时才激活。GitHub 仓库话题请带 `dsh-plugin`，这是官方唯一的发现机制。
 
+## 0.24.0：内置 draw.io 可视化编辑器
+
+面板新增「流程图」页（两个赛道都有），对标 ModexAgent 的流程图模块：
+
+- **标准 drawio 格式**：读写 `.drawio`（mxfile / mxGraphModel / mxCell），与桌面版 draw.io 互通；解析兼容它的 HTML value、自闭合 geometry 与折点 Array。
+- **模板库**：全文技术路线 / 模型框架 / 算法流程 / 系统结构四套模板一键新建（与 `mma_guide(topic="flowchart")` 同源）。
+- **画布编辑**：六种节点形状（矩形 / 圆角 / 判定 / 起止 / 椭圆 / 平行四边形）、拖拽移动 10px 吸附、双击改文字、拉手柄连线、双击连线加标签、Shift 多选、六向对齐、撤销/重做（50 步）、Ctrl+滚轮缩放、适应窗口、Delete 删除、Ctrl+S 保存。
+- **保存即导出**：写 `.drawio` 的同时导出同名白底 `.svg` 到 `figures/`，论文 `#figure(image(...))` / `\includegraphics` 直接引用；「让 AI 改图」把文件交给宿主模型。
+
+实现：`client/flow-model.ts`（纯 TS 的解析/序列化/SVG 导出，Node 可测）+ `client/flow-editor.tsx`（React + SVG 画布），不引第三方依赖，安装期仍零构建。
+
+## 0.23.0：交稿打包、图表历史、篇幅统计、流程图模板
+
+对标 ModexAgent 演示里最实用的四件交付能力，全部落在面板与工具里，AI 不参与编排：
+
+- **交稿与备份（总览页新卡片）**：「打包参赛材料 (.zip)」只装论文源与 PDF、图、代码、结果、报告与赛题数据收件箱；「备份整个项目 (.zip)」装全部但剪掉 `.git` / `node_modules` / 回收站 / 临时目录 / 历史备份 / `exports` 自身。产物落项目内 `exports/`，文件树可见可下载，卡片列出最近 5 个包。ZIP 由内置零依赖写入器生成（STORE），安装期仍然零构建。
+- **篇幅统计与页数提醒**：总览页显示「全文 X 字 · PDF N 页 · 参考上限 M 页」。字数按论文源（中文按字、西文按词，去注释），页数读编译产物的页树；竞赛项目超出 `contestPageLimit`（默认 20，可在 profile 覆盖）**仅提醒**，不当错误。没编译过显示「未编译」，先点「编译论文」。
+- **图表历史版本**：「换画法」留下的 `.mma/backups/figure-*` 备份变成图表库灯箱里的「历史版本」列表——按时间倒序、可预览旧图、一键恢复；恢复前当前状态再留一份档，恢复本身也能反悔。备份含绘图代码时代码一并恢复。
+- **流程图与技术路线图模板**：新规范 `mma_guide(topic="flowchart")` 给四套可直接改用的模板（全文技术路线 / 模型框架 / 算法流程 / 系统结构，mermaid 与 graphviz），以及 `flow_` 命名、源码与产物同目录、先改源码再重渲染的落盘规矩。
+
+新增面板端点：`packageProject` / `exportsList` / `figureVersions` / `figureRestore` / `paperStats`。
+
 ## 右侧栏面板
 
 装进 profile 并重启 dsh 后，「数模论文」是**右侧栏的一个 tab**，不是主列面板。三个入口：

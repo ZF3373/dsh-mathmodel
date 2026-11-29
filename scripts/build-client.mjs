@@ -25,7 +25,7 @@ const outFile = join(root, 'lib', 'client.js')
 const PACKAGE_ID = 'dsh-mathmodel'
 
 /** 内联的本地模块，按依赖顺序：被依赖者排前面。 */
-const LOCAL_MODULES = ['remote.js', 'pdfjs-asset.js', 'pdf-reader.js', 'format.js', 'paper-panel.js', 'translate-library.js', 'panel.js']
+const LOCAL_MODULES = ['remote.js', 'pdfjs-asset.js', 'pdf-reader.js', 'format.js', 'paper-panel.js', 'translate-library.js', 'flow-model.js', 'flow-editor.js', 'panel.js']
 /** factory 的出口模块。 */
 const ENTRY = 'panel.js'
 
@@ -62,6 +62,8 @@ function wrapModule(name) {
     .replaceAll('require("./pdfjs-asset.js")', '__localRequire("./pdfjs-asset.js")')
     .replaceAll('require("./format.js")', '__localRequire("./format.js")')
     .replaceAll('require("./translate-library.js")', '__localRequire("./translate-library.js")')
+    .replaceAll('require("./flow-model.js")', '__localRequire("./flow-model.js")')
+    .replaceAll('require("./flow-editor.js")', '__localRequire("./flow-editor.js")')
   return [
     `const __mod_${name.replace(/[^a-zA-Z0-9]/g, '_')}=(()=>{`,
     'var module={exports:{}};var exports=module.exports;',

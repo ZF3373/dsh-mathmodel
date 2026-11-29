@@ -12,6 +12,7 @@ export const GUIDE_TOPICS = [
     'experiment',
     'coding',
     'figure',
+    'flowchart',
     'result-analysis',
     'paper-structure',
     'writing',

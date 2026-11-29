@@ -21,6 +21,8 @@ export type ToolOptions = {
   reviewEnsemble?: number
   reviewReflections?: number
   s2ApiKey?: string
+  /** 竞赛论文参考页数上限；缺省 20，仅提醒。 */
+  contestPageLimit?: number
 }
 
 export type ResearchOptions = {
