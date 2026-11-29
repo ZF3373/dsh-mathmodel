@@ -2433,6 +2433,18 @@ function PipelinePanel({ model, api }: { model: PipelineModel; api: PanelApi }) 
       </div>
 
       <div style={cardStyle}>
+        <p style={titleStyle}>写作支撑</p>
+        <p style={{ ...mutedStyle, margin: '0 0 10px' }}>
+          把散落的产物汇成一页素材、按检索词收集真实引用并自动入库，再把文献库导成 <code>references.bib</code>（与骨架的 <code>#bibliography("references.bib")</code> 对齐）。产物在 reports/ 下，供会话里的 AI 写作时取用。
+        </p>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <ActionButton label="生成写作素材包" primary onClick={api.writeupBrief} />
+          <ActionButton label="检索引用候选" onClick={api.citeCandidates} />
+          <ActionButton label="导出 references.bib" onClick={api.exportBib} />
+        </div>
+      </div>
+
+      <div style={cardStyle}>
         <p style={titleStyle}>
           对抗审稿{model.rounds.length > 0 ? `（${model.rounds.length} 轮${model.reviewPassed ? '，已达标' : ''}）` : ''}
         </p>
@@ -2726,6 +2738,9 @@ type IdeaRow = {
   novel?: boolean
   evidence: string[]
   reflections?: number
+  /** 对擂数据（0.22.0 对擂排序写回档案）；没有参加过对擂就没有这两个字段 */
+  duelWins?: number
+  duelBattles?: number
 }
 
 type ResearchModel =
@@ -2888,6 +2903,7 @@ function ResearchPanel({ model, api }: { model: ResearchModel; api: PanelApi }) 
         </p>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <ActionButton label="生成想法" primary onClick={api.generateIdeas} />
+          <ActionButton label="对擂排序" onClick={api.rankIdeas} />
           <ActionButton label="检索文献入库" onClick={api.searchLibrary} />
           {model.hasReport && (
             <ActionButton
@@ -2933,6 +2949,11 @@ function ResearchPanel({ model, api }: { model: ResearchModel; api: PanelApi }) 
                     <span title="新颖性" style={{ color: SCORE_COLOR(idea.novelty) }}>新颖 {idea.novelty}</span>
                     {idea.reflections !== undefined && <span style={mutedStyle}>反思 {idea.reflections} 轮</span>}
                     {idea.evidence.length > 0 && <span style={mutedStyle}>依据 {idea.evidence.length} 篇</span>}
+                    {typeof idea.duelBattles === 'number' && idea.duelBattles > 0 && (
+                      <span style={{ ...mutedStyle, color: '#2e9e5b' }}>
+                        对擂 {Math.round(((typeof idea.duelWins === 'number' ? idea.duelWins : 0) / idea.duelBattles) * 100)}%（{String(idea.duelWins ?? 0)}/{String(idea.duelBattles)}）
+                      </span>
+                    )}
                   </div>
                   {idea.experiment.length > 0 && (
                     <div style={{ fontSize: 12, opacity: 0.72, marginTop: 4, lineHeight: 1.5, maxHeight: 60, overflow: 'hidden' }}>{idea.experiment}</div>
@@ -3094,6 +3115,11 @@ type PanelApi = {
   refineIdea: (name: string) => void
   removeIdea: (name: string) => void
   checkNovelty: (name: string) => void
+  /** 0.22.0：写作支撑三件套与想法对擂（对标 AI-Scientist 的 writeup / rank_ideas）。 */
+  citeCandidates: () => void
+  exportBib: () => void
+  writeupBrief: () => void
+  rankIdeas: () => void
   bindIdea: (name: string) => void
   planExperiments: () => void
   stepExperiment: (input?: { note?: string; skipCodeChange?: boolean; force?: boolean }) => void
@@ -4223,6 +4249,94 @@ export async function apply(outer: PanelContext): Promise<() => Promise<void>> {
                 projectDir,
                 { name, engine: values.engine, ...(Number.isFinite(rounds) ? { rounds } : {}) },
               ]).then((result) => runtime.notify(`判定：${result.verdict.novel ? '新颖' : '与已有工作重叠'}；命中 ${result.verdict.evidence.length} 篇，报告在 ${result.report}`)),
+            )
+          })()
+        } catch (error) {
+          runtime.notifyError(error)
+        }
+      },
+      /** 写作期引用候选：检索词可留空（默认取绑定想法标题与项目标题），命中的文献全部入库。 */
+      citeCandidates: () => {
+        try {
+          const projectDir = requireProjectDir(ctx)
+          void (async () => {
+            const values = await runtime.ask('检索引用候选', [
+              {
+                name: 'queries',
+                label: '检索词（每行一个，可留空）',
+                kind: 'area',
+                placeholder: '留空则用绑定想法标题 + 项目标题',
+                hint: '最多 5 个；命中的文献自动登记进文献库，键可直接引用',
+              },
+            ], '开始检索')
+            if (values === null) return
+            const queries = fieldText(values, 'queries').split('\n').map((line) => line.trim()).filter((line) => line.length > 0)
+            runtime.notifyBusy('正在检索引用候选并入库…')
+            runtime.run(
+              call<{ queries: string[]; candidates: unknown[]; registered: string[]; failures: unknown[]; report: string }>('citationCandidates', [
+                projectDir,
+                queries.length > 0 ? { queries } : {},
+              ]).then((result) =>
+                runtime.notify(
+                  `命中 ${result.candidates.length} 篇、入库 ${result.registered.length} 篇${result.failures.length > 0 ? `（${result.failures.length} 个检索词失败）` : ''}，报告在 ${result.report}`,
+                ),
+              ),
+            )
+          })()
+        } catch (error) {
+          runtime.notifyError(error)
+        }
+      },
+      exportBib: () => {
+        try {
+          const projectDir = requireProjectDir(ctx)
+          runtime.notifyBusy('正在从文献库导出 references.bib…')
+          runtime.run(
+            call<{ written: string | null; entries: number; skipped?: boolean; detail?: string }>('exportBib', [projectDir]).then((result) => {
+              if (result.skipped === true) runtime.notify(result.detail ?? 'markdown 论文不需要 references.bib')
+              else runtime.notify(`已导出 ${result.entries} 条到 ${result.written}`)
+            }),
+          )
+        } catch (error) {
+          runtime.notifyError(error)
+        }
+      },
+      writeupBrief: () => {
+        try {
+          const projectDir = requireProjectDir(ctx)
+          runtime.notifyBusy('正在汇总写作素材…')
+          runtime.run(
+            call<{ report: string; counts: { registry: number; figures: number; library: number; hasExperimentReport: boolean } }>('writeupBrief', [projectDir]).then(
+              (result) =>
+                runtime.notify(
+                  `素材包已写入 ${result.report}（登记 ${result.counts.registry} 个、图 ${result.counts.figures} 张、文献 ${result.counts.library} 篇${result.counts.hasExperimentReport ? '' : '；还没有实验报告'}）`,
+                ),
+            ),
+          )
+        } catch (error) {
+          runtime.notifyError(error)
+        }
+      },
+      rankIdeas: () => {
+        try {
+          const projectDir = requireProjectDir(ctx)
+          void (async () => {
+            const values = await runtime.ask('想法对擂排序', [
+              { name: 'maxCandidates', label: '参战想法数上限', kind: 'number', initial: '6', hint: '2–8；两两对战共 n(n-1)/2 场，每场一次评审调用' },
+            ], '开始对擂')
+            if (values === null) return
+            const maxCandidates = Number(values.maxCandidates)
+            runtime.notifyBusy('正在两两对擂（每场一次评审调用，会花一些时间）…')
+            runtime.run(
+              call<{ battles: number; ties: number; ranked: Array<{ rank: number; title: string; winRate: number }> }>('rankIdeas', [
+                projectDir,
+                Number.isFinite(maxCandidates) ? { maxCandidates } : {},
+              ]).then((result) => {
+                const top = result.ranked[0]
+                runtime.notify(
+                  `对擂完成：${result.battles} 场（平局 ${result.ties} 场）。头名「${top?.title ?? ''}」胜率 ${(top ? top.winRate * 100 : 0).toFixed(0)}%，详见 IDEA_REPORT`,
+                )
+              }),
             )
           })()
         } catch (error) {

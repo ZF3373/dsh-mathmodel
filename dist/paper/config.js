@@ -17,6 +17,14 @@ export const BLOCK_BATCH_MAX = 40;
 /** OCR 并发页数上限。Paddle 那边有速率限制，开太大只会拿回 429。 */
 export const OCR_CONCURRENCY_MIN = 1;
 export const OCR_CONCURRENCY_MAX = 4;
+/**
+ * 「文章」页记住的文件夹数量上限。
+ *
+ * 这是「最近在用的论文目录」清单，不是全量文献库——译文库的文件夹来源没有上限
+ * （那是长期收藏），这里的清单只服务「今天翻哪个目录」的切换。12 个足够在多个
+ * 项目之间来回跳；再多的目录该去译文库挂。
+ */
+export const PAPER_FOLDERS_MAX = 12;
 export const DEFAULT_CONFIG = {
     paddleToken: '',
     paddleBaseUrl: 'https://paddleocr.aistudio-app.com',
@@ -30,6 +38,7 @@ export const DEFAULT_CONFIG = {
     glossary: '',
     instructions: '',
     lastFolder: '',
+    folders: [],
 };
 /**
  * 插件数据目录。
@@ -54,6 +63,31 @@ function clampInteger(raw, min, max, fallback) {
 }
 function text(raw, fallback) {
     return typeof raw === 'string' ? raw : fallback;
+}
+/**
+ * 收敛文件夹清单：只要非空字符串，去空白、去重（Windows 上路径大小写不敏感）、
+ * 戳着 PAPER_FOLDERS_MAX 截断、保持加入顺序。坏行跳过不报错——清单是顺手维护的，
+ * 一条写坏不该让整页打不开。
+ */
+export function normalizeFolderList(raw) {
+    const rows = Array.isArray(raw) ? raw : [];
+    const out = [];
+    for (const row of rows) {
+        if (typeof row !== 'string')
+            continue;
+        const trimmed = row.trim();
+        if (trimmed.length === 0)
+            continue;
+        const duplicate = out.some((existing) => process.platform === 'win32'
+            ? existing.toLowerCase() === trimmed.toLowerCase()
+            : existing === trimmed);
+        if (duplicate)
+            continue;
+        out.push(trimmed);
+        if (out.length >= PAPER_FOLDERS_MAX)
+            break;
+    }
+    return out;
 }
 /**
  * 把任意读进来的对象收敛成合法配置。
@@ -81,6 +115,7 @@ export function normalizeConfig(raw) {
         glossary: text(source.glossary, ''),
         instructions: text(source.instructions, ''),
         lastFolder: text(source.lastFolder, ''),
+        folders: normalizeFolderList(source.folders),
     };
 }
 /** 读配置；文件不存在或坏了都返回默认值（见 normalizeConfig 的取舍）。 */

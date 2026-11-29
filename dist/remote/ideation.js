@@ -4,9 +4,9 @@ import { listFiles, readTextFile } from '../fs.js';
 import { resolveInside } from '../paths.js';
 import { readProject } from '../project.js';
 import { readLibrary } from '../library/registry.js';
-import { ideasToPromptBlock, readIdeas, renderIdeaReport, toIdea, upsertIdeas, writeIdeas } from '../ideation/state.js';
-import { IDEA_FIRST_PROMPT, IDEA_REFLECTION_PROMPT, IDEA_SYSTEM_PROMPT } from '../ideation/prompts.js';
-import { asString } from '../parse.js';
+import { ideaTotalScore, ideasToPromptBlock, readIdeas, renderIdeaReport, toIdea, upsertIdeas, writeIdeas } from '../ideation/state.js';
+import { IDEA_FIRST_PROMPT, IDEA_REFLECTION_PROMPT, IDEA_SYSTEM_PROMPT, DUEL_SYSTEM_PROMPT, DUEL_ROUND_PROMPT } from '../ideation/prompts.js';
+import { asString, headText } from '../parse.js';
 import { extractJsonObject, extractThought, generateConversation, saysDone } from './generation.js';
 import { writeWorkspaceText } from './files.js';
 const CODE_EXTENSIONS = ['.py', '.jl', '.m', '.R', '.r', '.ipynb', '.ts', '.js', '.typ', '.tex', '.md'];
@@ -209,6 +209,120 @@ export async function readIdeaBoard(projectDir, signal) {
     const report = join(project.dirs.reports, IDEA_REPORT).split(/[\\/]/).join('/');
     const hasReport = (await readTextFile(resolveInside(projectDir, report) ?? report, '读取想法报告', signal)) !== null;
     return { archive, report, hasReport };
+}
+// ── 想法对擂（AI-Scientist rank_ideas 的两两对战思路） ───────────────────────
+const MAX_DUEL_CANDIDATES = 8;
+const DEFAULT_DUEL_CANDIDATES = 6;
+/** 对擂计分：胜者 +1，平局各 +0.5。纯函数便于单测。 */
+export function tallyDuels(names, outcomes) {
+    const wins = new Map(names.map((name) => [name, 0]));
+    for (const outcome of outcomes) {
+        if (!wins.has(outcome.a) || !wins.has(outcome.b))
+            continue;
+        if (outcome.winner === 'a') {
+            wins.set(outcome.a, (wins.get(outcome.a) ?? 0) + 1);
+        }
+        else if (outcome.winner === 'b') {
+            wins.set(outcome.b, (wins.get(outcome.b) ?? 0) + 1);
+        }
+        else {
+            wins.set(outcome.a, (wins.get(outcome.a) ?? 0) + 0.5);
+            wins.set(outcome.b, (wins.get(outcome.b) ?? 0) + 0.5);
+        }
+    }
+    return wins;
+}
+function duelBlock(idea) {
+    return JSON.stringify({
+        Name: idea.name,
+        Title: idea.title,
+        Experiment: headText(idea.experiment, 400),
+        Interestingness: idea.interestingness,
+        Feasibility: idea.feasibility,
+        Novelty: idea.novelty,
+    });
+}
+function parseDuelWinner(text) {
+    const parsed = extractJsonObject(text);
+    const value = asString(parsed.winner ?? parsed.Winner).toLowerCase();
+    return value === 'a' || value === 'b' ? value : 'tie';
+}
+/**
+ * 想法对擂：未撞车的候选按总分预筛出前 N 条，两两对战让评审模型裁决，
+ * 胜率写回想法档案并重渲染 IDEA_REPORT。对擂不替代新颖性判定——撞车的想法不参赛。
+ */
+export async function rankIdeas(ctx, projectDir, input, signal) {
+    const project = await readProject(projectDir, signal);
+    const archive = await readIdeas(projectDir, signal);
+    const maxCandidates = Math.min(Math.max(input.maxCandidates ?? DEFAULT_DUEL_CANDIDATES, 2), MAX_DUEL_CANDIDATES);
+    const candidates = [...archive.ideas]
+        .filter((idea) => idea.novel !== false)
+        .sort((a, b) => ideaTotalScore(b) - ideaTotalScore(a))
+        .slice(0, maxCandidates);
+    if (candidates.length < 2) {
+        throw new RemoteError('mathmodel/invalid-args', '能对擂的想法不足 2 条（撞车的想法不参赛）：先生成想法再对擂', {
+            violations: ['想法不足 2 条'],
+        });
+    }
+    const pairs = [];
+    for (let i = 0; i < candidates.length; i += 1) {
+        for (let j = i + 1; j < candidates.length; j += 1)
+            pairs.push([candidates[i], candidates[j]]);
+    }
+    const outcomes = [];
+    let judge = '';
+    let ties = 0;
+    for (const [left, right] of pairs) {
+        signal?.throwIfAborted();
+        let winner = 'tie';
+        try {
+            const prompt = DUEL_ROUND_PROMPT.replace('{idea_a}', duelBlock(left)).replace('{idea_b}', duelBlock(right));
+            const outcome = await generateConversation(ctx, DUEL_SYSTEM_PROMPT, [{ role: 'user', text: prompt }], signal);
+            judge = outcome.model;
+            winner = parseDuelWinner(outcome.text);
+        }
+        catch (error) {
+            if (error instanceof RemoteError && (error.code === 'mathmodel/model-unavailable' || error.code === 'mathmodel/invalid-response'))
+                throw error;
+            if (signal?.aborted === true)
+                throw error;
+            // 单场解析不出来按平局计，不拖垮整场对擂。
+        }
+        if (winner === 'tie')
+            ties += 1;
+        outcomes.push({ a: left.name, b: right.name, winner });
+    }
+    const names = candidates.map((idea) => idea.name);
+    const wins = tallyDuels(names, outcomes);
+    const battlesOf = (name) => outcomes.filter((outcome) => outcome.a === name || outcome.b === name).length;
+    const updated = candidates.map((idea) => {
+        const battles = battlesOf(idea.name);
+        return { ...idea, duelWins: wins.get(idea.name) ?? 0, duelBattles: battles };
+    });
+    await upsertIdeas(projectDir, updated, undefined, signal);
+    const refreshed = await readIdeas(projectDir, signal);
+    const report = await writeIdeaReport(projectDir, project, refreshed, signal);
+    const ranked = [...updated]
+        .sort((a, b) => {
+        const ra = (a.duelWins ?? 0) / (a.duelBattles ?? 1);
+        const rb = (b.duelWins ?? 0) / (b.duelBattles ?? 1);
+        if (ra !== rb)
+            return rb - ra;
+        return ideaTotalScore(b) - ideaTotalScore(a);
+    })
+        .map((idea, index) => {
+        const battles = idea.duelBattles ?? 0;
+        return {
+            rank: index + 1,
+            name: idea.name,
+            title: idea.title,
+            wins: idea.duelWins ?? 0,
+            battles,
+            winRate: battles === 0 ? 0 : (idea.duelWins ?? 0) / battles,
+            score: ideaTotalScore(idea),
+        };
+    });
+    return { battles: outcomes.length, ties, judge, ranked, report };
 }
 export async function writeIdeaReport(projectDir, project, archive, signal) {
     const rel = join(project.dirs.reports, IDEA_REPORT).split(/[\\/]/).join('/');

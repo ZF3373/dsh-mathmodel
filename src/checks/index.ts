@@ -8,6 +8,7 @@ import { labelRefCheck } from './labels.js'
 import { includeCheck } from './includes.js'
 import { abstractValueCheck } from './abstract.js'
 import { contestChecks } from './contest.js'
+import { disclosureCheck } from './disclosure.js'
 
 /** 论文正文检查表。顺序不代表执行顺序，结果统一排序。 */
 export const PAPER_CHECKS: Check[] = [
@@ -20,6 +21,7 @@ export const PAPER_CHECKS: Check[] = [
   labelRefCheck,
   abstractValueCheck,
   ...contestChecks,
+  disclosureCheck,
 ]
 
 /** 跑全部正文检查，按文件、行号、code 排序。 */

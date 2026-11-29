@@ -153,6 +153,7 @@ export type IssueCode =
   | 'NOVELTY_UNCHECKED'
   | 'EXPERIMENT_FAILED'
   | 'EXPERIMENT_UNRECORDED'
+  | 'AI_DISCLOSURE_MISSING'
 
 export type Issue = {
   code: IssueCode
@@ -367,6 +368,10 @@ export type Idea = {
   score?: number
   /** 第几轮反思后收敛 */
   reflections?: number
+  /** 对擂胜场（平局记 0.5）；面板「对擂排序」产出 */
+  duelWins?: number
+  /** 对擂总场次；胜率 = duelWins / duelBattles */
+  duelBattles?: number
   /** ISO 8601 */
   createdAt: string
 }

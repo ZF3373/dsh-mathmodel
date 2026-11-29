@@ -39,6 +39,15 @@ export const BLOCK_BATCH_MAX = 40
 export const OCR_CONCURRENCY_MIN = 1
 export const OCR_CONCURRENCY_MAX = 4
 
+/**
+ * 「文章」页记住的文件夹数量上限。
+ *
+ * 这是「最近在用的论文目录」清单，不是全量文献库——译文库的文件夹来源没有上限
+ * （那是长期收藏），这里的清单只服务「今天翻哪个目录」的切换。12 个足够在多个
+ * 项目之间来回跳；再多的目录该去译文库挂。
+ */
+export const PAPER_FOLDERS_MAX = 12
+
 export type PaperTranslateConfig = {
   /** PaddleOCR 的访问 token；空表示还没配，发起翻译时会被拦下并提示。 */
   paddleToken: string
@@ -65,8 +74,14 @@ export type PaperTranslateConfig = {
   glossary: string
   /** 额外的翻译要求（口吻、格式偏好等），会拼进 system prompt。 */
   instructions: string
-  /** 上次选过的文件夹，下次打开面板直接列出来。 */
+  /** 当前浏览的文件夹（上次选过的），下次打开面板直接列出来。 */
   lastFolder: string
+  /**
+   * 「文章」页添加过的文件夹清单（0.20.0 起，可加多个，chips 切换）。
+   * lastFolder 是其中当前打开的一个；清单只存路径，不校验存在性——
+   * 目录被删了面板在打开时自然会报 not-found，列表本身不该因此消失。
+   */
+  folders: string[]
 }
 
 export const DEFAULT_CONFIG: PaperTranslateConfig = {
@@ -82,6 +97,7 @@ export const DEFAULT_CONFIG: PaperTranslateConfig = {
   glossary: '',
   instructions: '',
   lastFolder: '',
+  folders: [],
 }
 
 /**
@@ -108,6 +124,30 @@ function clampInteger(raw: unknown, min: number, max: number, fallback: number):
 
 function text(raw: unknown, fallback: string): string {
   return typeof raw === 'string' ? raw : fallback
+}
+
+/**
+ * 收敛文件夹清单：只要非空字符串，去空白、去重（Windows 上路径大小写不敏感）、
+ * 戳着 PAPER_FOLDERS_MAX 截断、保持加入顺序。坏行跳过不报错——清单是顺手维护的，
+ * 一条写坏不该让整页打不开。
+ */
+export function normalizeFolderList(raw: unknown): string[] {
+  const rows = Array.isArray(raw) ? raw : []
+  const out: string[] = []
+  for (const row of rows) {
+    if (typeof row !== 'string') continue
+    const trimmed = row.trim()
+    if (trimmed.length === 0) continue
+    const duplicate = out.some((existing) =>
+      process.platform === 'win32'
+        ? existing.toLowerCase() === trimmed.toLowerCase()
+        : existing === trimmed,
+    )
+    if (duplicate) continue
+    out.push(trimmed)
+    if (out.length >= PAPER_FOLDERS_MAX) break
+  }
+  return out
 }
 
 /**
@@ -141,6 +181,7 @@ export function normalizeConfig(raw: unknown): PaperTranslateConfig {
     glossary: text(source.glossary, ''),
     instructions: text(source.instructions, ''),
     lastFolder: text(source.lastFolder, ''),
+    folders: normalizeFolderList(source.folders),
   }
 }
 

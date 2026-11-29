@@ -62,6 +62,8 @@ export type PaperConfig = {
   glossary: string
   instructions: string
   lastFolder: string
+  /** 「文章」页添加过的文件夹清单（可加多个，chips 切换；宿主写 paper-translate.json）。 */
+  folders: string[]
 }
 
 /** 译文块：公式保留 LaTeX，文字是译文。 */
@@ -106,6 +108,11 @@ function sizeLabel(bytes: number): string {
 function basenameOf(path: string): string {
   const cut = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))
   return cut === -1 ? path : path.slice(cut + 1)
+}
+
+/** 文件夹去重比较：去掉尾分隔符后忽略大小写（Windows 路径大小写不敏感，其它平台多容错无害）。 */
+function sameFolder(left: string, right: string): boolean {
+  return left.replace(/[\\/]+$/, '').toLowerCase() === right.replace(/[\\/]+$/, '').toLowerCase()
 }
 
 /** 公式块：等宽字体原样显示，给一个底纹表示「这段没被改动」。 */
@@ -206,6 +213,9 @@ function TaskRow({ task, onOpen, onDelete }: { task: PaperTask; onOpen: () => vo
         <div style={{ fontSize: 10.5, opacity: 0.55, marginTop: 2 }}>
           {task.stats.pages} 页 · {task.stats.blocks} 块 · 已译 {task.stats.translated} 段 · 公式 {task.stats.formulas} 个保持原样
         </div>
+      )}
+      {done && (
+        <div style={{ fontSize: 10.5, opacity: 0.5, marginTop: 2 }}>已自动存入「译文库」，在该页随时打开</div>
       )}
       {task.message !== undefined && (
         <div style={{ fontSize: 10.5, color: failed ? '#c25e5e' : '#d4a017', marginTop: 2 }}>{task.message}</div>
@@ -538,14 +548,30 @@ export function PaperPanel({ api }: { api: PaperApi }) {
       const listing = await api.loadFolder(picked)
       setFolder(listing)
       setManualOpen(false)
-      await api.writeConfig({ lastFolder: listing.path }).then(setConfig).catch(() => undefined)
+      // 0.20.0 起选过的目录留在清单里（chips 切换），不再互相顶掉：
+      // 新路径去重后追加，当前打开的记进 lastFolder。
+      const known = config?.folders ?? []
+      const folders = known.some((row) => sameFolder(row, listing.path)) ? known : [...known, listing.path]
+      await api.writeConfig({ folders, lastFolder: listing.path }).then(setConfig).catch(() => undefined)
     } catch (error) {
       setFolder(null)
       setFolderError(error instanceof Error ? error.message : String(error))
     } finally {
       setBusy(false)
     }
-  }, [api])
+  }, [api, config])
+
+  /**
+   * 从清单移除一个文件夹：只改配置里的清单，不动磁盘文件。
+   * 移除的是当前打开的目录时，列表视图清空、lastFolder 一并清掉。
+   */
+  const removeFolder = React.useCallback(async (path: string) => {
+    const known = config?.folders ?? []
+    const folders = known.filter((row) => !sameFolder(row, path))
+    const wasActive = folder !== null && sameFolder(folder.path, path)
+    if (wasActive) setFolder(null)
+    await api.writeConfig(wasActive ? { folders, lastFolder: '' } : { folders }).then(setConfig).catch(() => undefined)
+  }, [api, config, folder])
 
   /**
    * 发起翻译。
@@ -653,7 +679,7 @@ export function PaperPanel({ api }: { api: PaperApi }) {
           <span style={{ flex: 1 }} />
           <button type="button" onClick={() => setView({ kind: 'settings' })} style={buttonStyle(false)}>设置</button>
           <button type="button" onClick={() => void openFolder()} style={{ ...buttonStyle(true), marginLeft: 4 }} disabled={busy}>
-            {busy ? '读取中…' : '选择文件夹'}
+            {busy ? '读取中…' : '添加文件夹'}
           </button>
         </div>
         {note !== null && (
@@ -706,6 +732,47 @@ export function PaperPanel({ api }: { api: PaperApi }) {
             </div>
           </div>
         )}
+        {(config?.folders.length ?? 0) > 0 && (
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginBottom: 6 }}>
+            {(config?.folders ?? []).map((row) => {
+              const active = folder !== null && sameFolder(folder.path, row)
+              return (
+                <span
+                  key={row}
+                  title={active ? `${row}（当前）` : `打开 ${row}`}
+                  onClick={() => {
+                    if (!active) void openFolder(row)
+                  }}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    maxWidth: '100%',
+                    border: `1px solid ${active ? 'rgba(127,127,127,0.75)' : 'rgba(127,127,127,0.35)'}`,
+                    borderRadius: 6,
+                    padding: '1px 6px',
+                    fontSize: 10.5,
+                    cursor: active ? 'default' : 'pointer',
+                    background: active ? 'rgba(127,127,127,0.18)' : 'transparent',
+                    fontWeight: active ? 600 : 400,
+                  }}
+                >
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{basenameOf(row)}</span>
+                  <span
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      void removeFolder(row)
+                    }}
+                    title="从清单移除（不删磁盘文件）"
+                    style={{ cursor: 'pointer', opacity: 0.6 }}
+                  >
+                    ✕
+                  </span>
+                </span>
+              )
+            })}
+          </div>
+        )}
         {folder !== null && (
           <div style={{ fontSize: 10, opacity: 0.45, marginBottom: 6, wordBreak: 'break-all' }} title={folder.path}>{folder.path}</div>
         )}
@@ -714,7 +781,7 @@ export function PaperPanel({ api }: { api: PaperApi }) {
       <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '0 12px 14px' }}>
         {folder === null && folderError === null && (
           <p style={{ fontSize: 11.5, opacity: 0.6, margin: '8px 0' }}>
-            点「选择文件夹」挑一个放论文的目录，里面的 PDF 会列在这里，选中就能翻译。
+            点「添加文件夹」挑一个放论文的目录，里面的 PDF 会列在这里，选中就能翻译。加过的目录留在上方 chips 里，随时切换。
           </p>
         )}
         {folder !== null && folder.files.length === 0 && (

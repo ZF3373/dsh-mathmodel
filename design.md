@@ -108,6 +108,7 @@ core 层    project │ registry │ glossary │ library/* │ translate/* │ 
 | 数值 | `src/numbers.ts` | 从正文扫数；按有效数字比对 |
 | 适配器 | `src/paper/adapter.ts`、`src/paper/adapters.ts` | 适配器接口与三种引擎的实现 |
 | 检查 | `src/checks/*.ts` | 文本、图表、引入、数值、引用、标签、摘要、阶段八组检查与检查表 |
+| 披露检查 | `src/checks/disclosure.ts` | `AI_DISCLOSURE_MISSING`（warn，仅科研论文）：正文找不到 AI 使用声明措辞时提示；竞赛项目不查 |
 | 引入 | `src/checks/includes.ts` | `INCLUDE_MISSING`：`#include` / `\input` 目标是否存在 |
 | 标签 | `src/checks/labels.ts` | `LABEL_UNRESOLVED`：`\ref` 系列能否找到 `\label` |
 | 总装 | `src/inspect.ts` | 读论文/翻译工作区/文献库/工作流/审稿，跑检查，推导阶段，按 scope 汇总 |
@@ -120,12 +121,12 @@ core 层    project │ registry │ glossary │ library/* │ translate/* │ 
 | 工作区探测 | `src/probe.ts` | 扫目录推引擎/语言/标题/竞赛线索/产物目录；`initFromProbe` 出可直接提交的初始化输入 |
 | 值转换 | `src/parse.ts` | 模型松散字段的收敛器：`asString`/`asStringList`/`asInteger`/`asBoolean`/`headText`/`tailText` |
 | 想法档案 | `src/ideation/state.ts` | `.mma/ideas.json` 读写校验、标识规范化、撞名处理、回喂清单、`IDEA_REPORT.md` 渲染 |
-| 想法提示词 | `src/ideation/prompts.ts` | 出题/反思、新颖性系统与人设、实验规划/改码/回喂/笔记四组模板 |
+| 想法提示词 | `src/ideation/prompts.ts` | 出题/反思、新颖性系统与人设、实验规划/改码/回喂/笔记四组模板、对擂裁决模板 |
 | 文献检索 | `src/literature/search.ts` | Semantic Scholar / OpenAlex 查询与解析、退避重试、倒排摘要还原、bib 键推导、去重 |
 | 实验状态 | `src/experiment/state.ts` | `.mma/experiment.json` 读写校验、运行记录构造、`EXPERIMENT_REPORT.md` 渲染 |
 | 科研检查 | `src/research/checks.ts` | `IDEA_THIN` / `NOVELTY_UNCHECKED` / `IDEA_NOT_NOVEL` / `EXPERIMENT_FAILED` / `EXPERIMENT_UNRECORDED` / `REVIEW_ETHICS` |
 | 工具 | `src/tools/*.ts` | 九个工具定义与共享 schema |
-| 宿主 Remote | `src/remote/index.ts` | `MathModelRemote(TypertRemoteService)`；owner 检查、工具复用、44 个文件/生成/研究/实验/收件箱/编译端点 |
+| 宿主 Remote | `src/remote/index.ts` | `MathModelRemote(TypertRemoteService)`；owner 检查、工具复用、48 个文件/生成/研究/实验/收件箱/编译/写作端点 |
 | 文件安全 | `src/remote/files.ts` | 工作区路径/符号链接校验、原子写（文本与二进制）、trash 删除、拒绝覆盖重命名 |
 | 开赛收件箱 | `src/intake/upload.ts` | `problems/` 与 `data/` 的落盘、格式白名单、64MB 上限、同名加序号、只删收件箱内文件 |
 | 环境自检 | `src/intake/probe.ts` | 六项工具链探测（xelatex/typst/pandoc/python/pandas/matplotlib），走宿主 shell，单项失败不牵连整次 |
@@ -134,10 +135,11 @@ core 层    project │ registry │ glossary │ library/* │ translate/* │ 
 | 审稿生成 | `src/remote/review.ts` | ensemble 多路 → 元审 → 均值 → 反思；单审退回旧形状；审稿意见转任务清单 |
 | 图表重绘 | `src/remote/figure.ts` | Python 代码生成、shell 审计执行、备份、替换与失败回滚；导出 `runnerSource` |
 | 编译检查 | `src/remote/compile.ts` | 编译器探测、typst/xelatex 编译（xelatex 跑在 paper 目录）、报错解析（导出纯函数供单测）；编译器缺失返回 compiler=null 不抛错 |
-| 想法生成 | `src/remote/ideation.ts` | 代码/文献摘要取材、逐个想法的多轮反思、档案 upsert 与报告落盘 |
+| 想法生成 | `src/remote/ideation.ts` | 代码/文献摘要取材、逐个想法的多轮反思、档案 upsert 与报告落盘；对擂排序（`rankIdeas`/`tallyDuels`） |
 | 新颖性判定 | `src/remote/novelty.ts` | 多轮「检索 → 判定」、命中文献入库、`NOVELTY_REPORT.md` 渲染 |
+| 写作支撑 | `src/remote/writeup.ts` | 引用候选（检索+自动入库+报告）、文献库合成 `references.bib`、写作素材包；导出纯函数 `bibEntriesFromLibrary`/`balanceBraces` |
 | 实验闭环 | `src/remote/experiment.ts` | 规划、改码校验与备份、沙箱执行、`final_info.json` 自动登记、失败回喂与重试闸、报告渲染 |
-| 客户端 Remote | `client/remote.ts` | zod descriptor（56 端点）、`$mount` 调用封装、Remote 错误转换 |
+| 客户端 Remote | `client/remote.ts` | zod descriptor（60 端点）、`$mount` 调用封装、Remote 错误转换 |
 | 格式 | `client/format.ts` | 体积与日期格式化（三处共用，避免再出现 MB 除数写错十倍） |
 | 译文库 | `client/translate-library.tsx` | 三来源（RetainPDF / 本机翻译 / 文件夹）统一列表与筛选；三种阅读器各走各的 |
 | 译文库数据 | `src/paper/library.ts` | 文件夹来源的目录清单落盘（`library.json`）、逐目录扫描与失败隔离 |
@@ -706,7 +708,78 @@ dsh --profile __PROFILE__
 
 ## 13. 版本变更记录
 
-### 0.19.0（当前）
+### 0.22.0（当前）
+
+**新增**：对标 [SakanaAI/AI-Scientist](https://github.com/SakanaAI/AI-Scientist)（v1 README + perform_review.py + generate_ideas.py，v2 README）补齐科研线写作与排序缺口。用户的原话是「参考 AI-Scientist 继续完善」。调研结论：0.6/0.7 已逐一移植了它的核心管线（想法生成、S2/OpenAlex 查新、`final_info.json` 实验契约、NeurIPS 表单 ensemble 审稿 + Area Chair 元审），本次按真实差距动刀。
+
+| 变更 | 内容 |
+|---|---|
+| 引用候选 | 新 `src/remote/writeup.ts` `citationCandidates` 端点：检索词留空时取绑定想法标题 + 项目标题；逐词 `searchPapers` 合并去重，候选（≤20）全部自动入库，报告落 `reports/CITATION_CANDIDATES.md`（含键/作者/年份/被引/摘要头与失败词清单） |
+| 导出 references.bib | `exportBib` 端点：纯函数 `bibEntriesFromLibrary` 把文献库合成 BibTeX（有 venue 出 `@article`，否则 `@misc` + `howpublished`；`balanceBraces` 保成对花括号、补齐悬空 `{`），写到论文主文件同目录 `references.bib`，与骨架 `#bibliography("references.bib")` 对齐；markdown 论文返回 skipped |
+| 写作素材包 | `writeupBrief` 端点：绑定想法（回退总分最高）、新颖性结论与证据键、登记数值表、图表清单（仅图片/PDF）、实验报告节选（1500 字）、文献库条目（≤12）汇成 `reports/WRITING_BRIEF.md`，附四条写作提醒 |
+| 想法对擂 | `rankIdeas` 端点 + `tallyDuels` 纯函数：未撞车候选按 `ideaTotalScore` 预筛前 N（默认 6，上限 8），两两对战（n(n-1)/2 次宿主 LLM 调用，`DUEL_*` 提示词自写，JSON `{winner: A|B|tie}` 解析失败按平局），胜者 +1、平局各 +0.5；`Idea` 加 `duelWins`/`duelBattles`，`renderIdeaReport` 有对擂数据时加「对擂胜率」列并改按胜率优先排序；面板「研究」页加「对擂排序」按钮、想法行加胜率徽标 |
+| 写作支撑卡片 | 面板流水线页步骤卡之后新增卡片：生成写作素材包 / 检索引用候选（ask 表单输入检索词，可空走默认）/ 导出 references.bib |
+| 审稿 rubric 统一 | `guides/review.md` 评分规范重写为与 `REVIEW_DIMENSION_FORM` 一致的七维度制（原创/质量/清晰/意义/可靠/呈现/贡献 1–4、总评 1–10、信心 1–5、Accept/Reject；score = 总评 × 10 对接 80 分达标线），写清面板 ensemble 与手动跨模型两条路径；`src/remote/review.ts` 注入前缀改「评审维度说明（与下方表单一致）」 |
+| AI 披露检查 | 新 `src/checks/disclosure.ts` `AI_DISCLOSURE_MISSING`（warn，仅 `kind=paper`）：正文找不到「AI 使用/辅助/assisted」等声明措辞就提示补声明节；正文讨论大语言模型不算声明。竞赛项目不查（美赛 AI 使用报告 0.19.0 已在 guide 单独交代） |
+| guides | `references.md` 加引用闭环四步；`ideation.md` 加对擂排序节（预筛/平局口径/成本提示/不替代查新）；`workflow.md` writing 步骤加面板辅助三步与两个新报告、目录树补 `references.bib`；`paper-structure.md` 科研节加 AI 使用声明写法 |
+| 版本 | 0.21.0 → 0.22.0；端点 56 → 60 |
+
+**关键取舍**：
+
+- **AI-Scientist 的代码与提示词原文不搬运**。v1/v2 都是 AI Scientist Source Code License（Responsible AI 衍生），与 MIT 冲突；本次只借鉴方法论（引用收集、writeup 素材、两两对擂、强制披露），提示词全部按本包中文体例自写。它的「强制披露」条款反而吸收成了检查项。
+- **素材包不代写正文**。AI-Scientist 的 `perform_writeup` 由宿主逐节生成论文并反思精炼；本包的执行者就是会话里的 AI agent，面板只负责把散落的产物（想法/新颖性/登记/图/报告/文献）汇成一页素材。直改正文会绕过审批门与人的把关——这是与 0.7.0「单步触发、随时可停」一致的选择，不是能力缺口。
+- **对擂成本有上限**。两两对战是 O(n²) 次 LLM 调用：参战上限 8（28 场）、默认 6（15 场）；单场解析失败按平局计，不拖垮整场；撞车想法不参赛（省掉注定输的场次）。
+- **对擂不改判定语义**。胜率只影响 IDEA_REPORT 的展示排序，不写进 workflow 判定；想法是否推进仍由三条筛子（查新、总分配比、可验证性）说了算——对擂是排序参考，不是准生证。
+- **bib 是合成而不是存原文**。文献库不存 S2 的 bibtex 原文（`LibraryEntry` 无此字段），导出时从已核对过的元数据确定性合成——键与库一致，`CITE_UNRESOLVED`/`LIT_BIB_UNTRACKED` 的校验链不受影响。
+- **披露检查只认声明式措辞**。研究 LLM 的论文正文必然出现「大语言模型」，若把它算作声明，披露检查就形同虚设；正则只认「AI 使用/辅助/assisted」这类自述式说法，宁可漏报不误报（warn 级，hint 给出措辞与位置）。
+- **v2 的树搜索 / VLM 审图不做**。树搜索是 GPU 预算下的多路探索，单人科研场景成本不成比例，且 `experimentMaxIters` 连续失败停机已是 debug-depth 的对应物；VLM 审图依赖宿主图像通路（与温度参数同因，见 0.7.0 取舍），均记为不做。
+
+**验证**：237 用例全绿（新增 8 条：`balanceBraces`/`bibEntriesFromLibrary` 的 article/misc/doi/url 与花括号、`tallyDuels` 的胜负平与不在场记录、`exportBib` 落盘/markdown 跳过/空库报错、`writeupBrief` 汇总与图表过滤、`rankIdeas` 不足 2 条报错、`AI_DISCLOSURE_MISSING` 的竞赛跳过/无声明/讨论 LLM 不算/中英声明措辞）；契约测试自动覆盖 4 个新端点的 descriptor↔host 一致性；`check:built` 一致。
+
+### 0.21.0
+
+**新增**：PDF 阅读体验集中优化（译文库 / RetainPDF 三栏 / 文章页预览共用的自绘阅读器）。用户的原话是「优化查看pdf时的体验」。
+
+| 变更 | 内容 |
+|---|---|
+| 高清渲染 | canvas 背板按 `devicePixelRatio` 放大（`render.transform`，封顶 2×），CSS 尺寸不变；HiDPI/显示缩放下文字不再发糊。换显示器不触发重画，下一次缩放自然带上新倍率 |
+| 缩放锚定 | effectiveScale 变化后按「当前页 + 页内相对位置」（滚动时持续记录的锚点）回位——手动缩放与适应宽度下拖右栏都不再让读到的内容漂走 |
+| Ctrl+滚轮缩放 | 非 passive wheel 监听 + preventDefault，与桌面阅读器同习惯 |
+| 页码导航 | select 下拉换成「‹ 页码输入框 / 总页数 ›」，回车跳页、越界夹回；两端禁用 |
+| 尺寸预取 | 打开文档就分批预取每页 viewport（20 页一批，上限 400 页），占位高度一开始就准，滚动条不跳；超出部分维持渲染时按需上报 |
+| 位置记忆 | sessionStorage 按文档名记「整份文档的阅读比例」（防抖 400ms），文档加载且布局齐了之后恢复——存比例不存绝对 scrollTop，回来时宽度/缩放变了也能落对 |
+| 键盘与进度 | 滚动区聚焦后 ↑/↓/PageUp/PageDown/Home/End 翻页（输入框内不拦）；解析时显示百分比（loading task 的 onProgress） |
+| 布局修复 | 页面居中从 flex `align-items: center` 改为 auto margin：放大超出面板宽度时左侧内容原来被裁进滚不到的区域；滚动区加 `position: relative` 让 offsetTop 相对滚动区（跳页/锚点回位才准） |
+
+**关键取舍**：
+
+- **封顶 2× 而不是全量 DPR**。4K/150% 缩放下 DPR 达 2.25+，乘上去 canvas 背板面积近 5 倍；对照 PDF 本来就内存紧张（48 页 ≈ 1.5GB 的教训），2× 已覆盖主流场景的清晰度收益。
+- **锚定当前页而不是按比例缩放 scrollTop**。比例法要等所有页重排完才能算准总高，而页高是逐页异步上报的；锚点法只依赖当前页的布局盒，缩放瞬间就能落位。代价是页内位置按比例近似，误差 ≤ 一个页面高度的残余比例，可接受。
+- **尺寸预取上限 400 页**。RetainPDF 的长篇（数百页）getPage 只拿元数据，但上万页的极端文档会拖慢打开；400 页覆盖绝大多数文档，其余页滚到时再补，行为与旧版相同。
+- **位置记忆存 sessionStorage 而不是 localStorage**。阅读位置是「这个窗口读到哪」，跨设备/跨窗口同步它反而奇怪；隐私模式下读写失败静默降级，只是没有记忆。
+- **跳页下拉换输入框**。48 页的对照 PDF 还能用下拉，300 页的书籍下拉比滚动条还长；输入框 + 上/下页按钮对两种规模都成立。
+
+**验证**：229 用例全绿（新增 1 条：`stepZoom` 的档位步进、档外连续值落紧邻档、端点停住）；`check:built` 一致。渲染手感的其余部分（锚定回位、Ctrl+滚轮、位置恢复）是 DOM 行为，靠类型检查与 bundle 契约守住结构，真机验收见第 11 节惯例。
+
+### 0.20.0
+
+**新增**：「文章」页的文件夹从单选改成清单，并把「翻译好的文章自动进译文库」钉死成显式行为。用户的原话是「文章库改成能加其他文件夹，译文库修改为：将翻译好的文章自动放到译文库中」。
+
+| 变更 | 内容 |
+|---|---|
+| 文件夹清单 | `paper-translate.json` 新增 `folders: string[]`（上限 `PAPER_FOLDERS_MAX = 12`，`normalizeFolderList` 去重/截断/跳坏行）；`paperConfigWrite` 支持整表替换 patch；面板顶部 chips：点击切换、✕ 移除（不删磁盘文件），移除当前打开的目录时清空列表与 lastFolder；按钮文案「选择文件夹」→「添加文件夹」 |
+| 自动入列可见性 | 「文章」页 done 任务的行加提示「已自动存入译文库」；译文库空态文案改为「翻好的文章会自动出现在这里」。入列本身是 0.17.0 的合并行为（本机翻译分段直读任务列表，进页即刷新），本次只补可见性与文案 |
+| 版本 | 0.19.0 → 0.20.0 |
+
+**关键取舍**：
+
+- **清单存进 paper-translate.json 而不是译文库的 library.json**。两份清单语义不同：译文库的目录是长期收藏（第三方工具的成品落点），文章页的清单是「最近在用的论文目录」——放一处会让文章页被几十个历史目录淹没。12 个上限也是同一个理由。
+- **整表替换而不是 add/remove 端点**。清单增删由面板在当前清单上算好一次写回，宿主不维护两套增量语义；`writeConfig` 里的 `normalizeFolderList` 兜底去重与截断，面板算漏了也不会写坏。
+- **自动入列不新做**。译文库的「本机翻译」分段（0.17.0）本来就是直读文章页的任务列表：翻完即出现、进页即刷新、done 的点开就是块级译文。用户看不到它是因为安装的版本停在 0.15.1——GitHub 上直到昨天才推上 0.17.0 之后的提交。本次把行为写进文案与 README，不再让功能靠猜。
+
+**验证**：228 用例全绿（新增 3 条：`normalizeFolderList` 的去重/截断/坏行、folders 写盘读回与旧配置降级、`paperConfigWrite` 的 folders 整表替换与不影响其它字段的 patch）；`check:built` 一致。
+
+### 0.19.0
 
 **新增**：对标 [jihe520/MathModelAgent](https://github.com/jihe520/MathModelAgent)（已蒸馏为 skills 驱动）深挖后补齐竞赛线能力。用户的原话是「深入挖掘此项目功能，继续完善插件数模竞赛部分」。
 

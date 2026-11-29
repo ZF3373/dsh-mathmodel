@@ -17,8 +17,9 @@ import { continueTranslation } from './translate.js'
 import { runReview, reviewFixTasks } from './review.js'
 import { replanFigure } from './figure.js'
 import { compileCheck } from './compile.js'
-import { generateIdeas, readIdeaBoard, refineIdea, removeIdea } from './ideation.js'
+import { generateIdeas, readIdeaBoard, refineIdea, removeIdea, rankIdeas } from './ideation.js'
 import { checkNovelty, registerPapers, searchLiterature } from './novelty.js'
+import { citationCandidates, exportBib, writeupBrief } from './writeup.js'
 import { bindExperiment, experimentBoard, experimentNotes, planExperiments, reopenExperiment, stepExperiment } from './experiment.js'
 import { deleteIntake, IntakeError, listIntake, saveIntake } from '../intake/upload.js'
 import { probeEnvironment } from '../intake/probe.js'
@@ -304,6 +305,10 @@ export class MathModelRemote extends TypertRemoteService {
       if (options.targetLanguage === 'zh' || options.targetLanguage === 'en') next.targetLanguage = options.targetLanguage
       if (typeof options.blockBatchSize === 'number') next.blockBatchSize = options.blockBatchSize
       if (typeof options.translateConcurrency === 'number') next.translateConcurrency = options.translateConcurrency
+      // 文件夹清单整表替换：增删由面板在当前清单上算好再传，writeConfig 里统一规范（去重/截断）。
+      if (Array.isArray(options.folders)) {
+        next.folders = options.folders.filter((row): row is string => typeof row === 'string' && row.trim().length > 0)
+      }
       const saved = await writeConfig(next)
       const { paddleToken, ...rest } = saved
       return { ...rest, paddleTokenSet: paddleToken.trim().length > 0 }
@@ -606,6 +611,30 @@ export class MathModelRemote extends TypertRemoteService {
   @Remote
   checkNovelty(projectDir: string, input: unknown, signal: AbortSignal): Promise<unknown> {
     return this.fileOperation((current) => checkNovelty(this.ctx, projectDir, objectInput(input) as { name: string; rounds?: number; engine?: string }, this.research(current), current), signal)
+  }
+
+  /** 写作期引用候选：按检索词取文献并全部入库，键可直接引用；报告落 reports/CITATION_CANDIDATES.md。 */
+  @Remote
+  citationCandidates(projectDir: string, input: unknown, signal: AbortSignal): Promise<unknown> {
+    return this.fileOperation((current) => citationCandidates(projectDir, objectInput(input) as { queries?: unknown; limit?: number }, this.research(current), current), signal)
+  }
+
+  /** 把文献库导出成论文主文件同目录的 references.bib。 */
+  @Remote
+  exportBib(projectDir: string, signal: AbortSignal): Promise<unknown> {
+    return this.fileOperation((current) => exportBib(projectDir, current), signal)
+  }
+
+  /** 写作素材包：想法、新颖性结论、登记数值、图表、实验报告节选、文献库汇总成一页。 */
+  @Remote
+  writeupBrief(projectDir: string, signal: AbortSignal): Promise<unknown> {
+    return this.fileOperation((current) => writeupBrief(projectDir, current), signal)
+  }
+
+  /** 想法对擂：未撞车的候选两两对战，胜率写回档案并重渲染 IDEA_REPORT。 */
+  @Remote
+  rankIdeas(projectDir: string, input: unknown, signal: AbortSignal): Promise<unknown> {
+    return this.fileOperation((current) => rankIdeas(this.ctx, projectDir, objectInput(input) as { maxCandidates?: number }, current), signal)
   }
 
   @Remote

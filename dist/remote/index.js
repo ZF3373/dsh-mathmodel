@@ -50,8 +50,9 @@ import { continueTranslation } from './translate.js';
 import { runReview, reviewFixTasks } from './review.js';
 import { replanFigure } from './figure.js';
 import { compileCheck } from './compile.js';
-import { generateIdeas, readIdeaBoard, refineIdea, removeIdea } from './ideation.js';
+import { generateIdeas, readIdeaBoard, refineIdea, removeIdea, rankIdeas } from './ideation.js';
 import { checkNovelty, registerPapers, searchLiterature } from './novelty.js';
+import { citationCandidates, exportBib, writeupBrief } from './writeup.js';
 import { bindExperiment, experimentBoard, experimentNotes, planExperiments, reopenExperiment, stepExperiment } from './experiment.js';
 import { deleteIntake, IntakeError, listIntake, saveIntake } from '../intake/upload.js';
 import { probeEnvironment } from '../intake/probe.js';
@@ -147,6 +148,10 @@ let MathModelRemote = (() => {
     let _searchLiterature_decorators;
     let _registerPapers_decorators;
     let _checkNovelty_decorators;
+    let _citationCandidates_decorators;
+    let _exportBib_decorators;
+    let _writeupBrief_decorators;
+    let _rankIdeas_decorators;
     let _experimentBoard_decorators;
     let _planExperiments_decorators;
     let _bindExperiment_decorators;
@@ -206,6 +211,10 @@ let MathModelRemote = (() => {
             _searchLiterature_decorators = [Remote];
             _registerPapers_decorators = [Remote];
             _checkNovelty_decorators = [Remote];
+            _citationCandidates_decorators = [Remote];
+            _exportBib_decorators = [Remote];
+            _writeupBrief_decorators = [Remote];
+            _rankIdeas_decorators = [Remote];
             _experimentBoard_decorators = [Remote];
             _planExperiments_decorators = [Remote];
             _bindExperiment_decorators = [Remote];
@@ -262,6 +271,10 @@ let MathModelRemote = (() => {
             __esDecorate(this, null, _searchLiterature_decorators, { kind: "method", name: "searchLiterature", static: false, private: false, access: { has: obj => "searchLiterature" in obj, get: obj => obj.searchLiterature }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _registerPapers_decorators, { kind: "method", name: "registerPapers", static: false, private: false, access: { has: obj => "registerPapers" in obj, get: obj => obj.registerPapers }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _checkNovelty_decorators, { kind: "method", name: "checkNovelty", static: false, private: false, access: { has: obj => "checkNovelty" in obj, get: obj => obj.checkNovelty }, metadata: _metadata }, null, _instanceExtraInitializers);
+            __esDecorate(this, null, _citationCandidates_decorators, { kind: "method", name: "citationCandidates", static: false, private: false, access: { has: obj => "citationCandidates" in obj, get: obj => obj.citationCandidates }, metadata: _metadata }, null, _instanceExtraInitializers);
+            __esDecorate(this, null, _exportBib_decorators, { kind: "method", name: "exportBib", static: false, private: false, access: { has: obj => "exportBib" in obj, get: obj => obj.exportBib }, metadata: _metadata }, null, _instanceExtraInitializers);
+            __esDecorate(this, null, _writeupBrief_decorators, { kind: "method", name: "writeupBrief", static: false, private: false, access: { has: obj => "writeupBrief" in obj, get: obj => obj.writeupBrief }, metadata: _metadata }, null, _instanceExtraInitializers);
+            __esDecorate(this, null, _rankIdeas_decorators, { kind: "method", name: "rankIdeas", static: false, private: false, access: { has: obj => "rankIdeas" in obj, get: obj => obj.rankIdeas }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _experimentBoard_decorators, { kind: "method", name: "experimentBoard", static: false, private: false, access: { has: obj => "experimentBoard" in obj, get: obj => obj.experimentBoard }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _planExperiments_decorators, { kind: "method", name: "planExperiments", static: false, private: false, access: { has: obj => "planExperiments" in obj, get: obj => obj.planExperiments }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _bindExperiment_decorators, { kind: "method", name: "bindExperiment", static: false, private: false, access: { has: obj => "bindExperiment" in obj, get: obj => obj.bindExperiment }, metadata: _metadata }, null, _instanceExtraInitializers);
@@ -460,6 +473,10 @@ let MathModelRemote = (() => {
                     next.blockBatchSize = options.blockBatchSize;
                 if (typeof options.translateConcurrency === 'number')
                     next.translateConcurrency = options.translateConcurrency;
+                // 文件夹清单整表替换：增删由面板在当前清单上算好再传，writeConfig 里统一规范（去重/截断）。
+                if (Array.isArray(options.folders)) {
+                    next.folders = options.folders.filter((row) => typeof row === 'string' && row.trim().length > 0);
+                }
                 const saved = await writeConfig(next);
                 const { paddleToken, ...rest } = saved;
                 return { ...rest, paddleTokenSet: paddleToken.trim().length > 0 };
@@ -711,6 +728,22 @@ let MathModelRemote = (() => {
         }
         checkNovelty(projectDir, input, signal) {
             return this.fileOperation((current) => checkNovelty(this.ctx, projectDir, objectInput(input), this.research(current), current), signal);
+        }
+        /** 写作期引用候选：按检索词取文献并全部入库，键可直接引用；报告落 reports/CITATION_CANDIDATES.md。 */
+        citationCandidates(projectDir, input, signal) {
+            return this.fileOperation((current) => citationCandidates(projectDir, objectInput(input), this.research(current), current), signal);
+        }
+        /** 把文献库导出成论文主文件同目录的 references.bib。 */
+        exportBib(projectDir, signal) {
+            return this.fileOperation((current) => exportBib(projectDir, current), signal);
+        }
+        /** 写作素材包：想法、新颖性结论、登记数值、图表、实验报告节选、文献库汇总成一页。 */
+        writeupBrief(projectDir, signal) {
+            return this.fileOperation((current) => writeupBrief(projectDir, current), signal);
+        }
+        /** 想法对擂：未撞车的候选两两对战，胜率写回档案并重渲染 IDEA_REPORT。 */
+        rankIdeas(projectDir, input, signal) {
+            return this.fileOperation((current) => rankIdeas(this.ctx, projectDir, objectInput(input), current), signal);
         }
         experimentBoard(projectDir, signal) {
             return this.fileOperation((current) => experimentBoard(projectDir, this.config.options ?? DEFAULT_OPTIONS, current), signal);

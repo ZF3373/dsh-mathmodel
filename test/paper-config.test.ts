@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import {
   DEFAULT_CONFIG,
   normalizeConfig,
+  normalizeFolderList,
   readConfig,
   writeConfig,
   resolveModel,
@@ -14,6 +15,7 @@ import {
   dataDir,
   BLOCK_BATCH_MAX,
   BLOCK_BATCH_MIN,
+  PAPER_FOLDERS_MAX,
 } from '../src/paper/config.js'
 
 async function withHome(run: (home: string, env: NodeJS.ProcessEnv) => Promise<void>): Promise<void> {
@@ -98,4 +100,41 @@ test('parseGlossary：一行一条，支持注释与空行，坏行跳过', () =
     { term: 'particle swarm optimization', translation: '粒子群优化' },
     { term: 'belief space', translation: '信念空间' },
   ])
+})
+
+test('normalizeFolderList：跳过坏行、保持加入顺序、截断到上限', () => {
+  const folders = normalizeFolderList([
+    'D:\papers',
+    '   D:\papers   ',
+    '',
+    42,
+    null,
+    '/home/me/papers',
+    'D:\papers\deep',
+  ])
+  assert.deepEqual(folders, ['D:\papers', '/home/me/papers', 'D:\papers\deep'])
+  // Windows 上路径大小写不敏感：同一目录换个大小写不算新目录。
+  if (process.platform === 'win32') {
+    assert.deepEqual(normalizeFolderList(['D:\papers', 'D:\PAPERS']), ['D:\papers'])
+  }
+  const capped = normalizeFolderList(Array.from({ length: 20 }, (_, index) => `D:\f${String(index)}`))
+  assert.equal(capped.length, PAPER_FOLDERS_MAX)
+  assert.equal(capped[0], 'D:\f0')
+  assert.deepEqual(normalizeFolderList('not-an-array'), [])
+})
+
+test('配置往返：folders 清单写盘读回一致；旧配置没有该字段时读成空清单', async () => {
+  await withHome(async (home, env) => {
+    const saved = await writeConfig(
+      { ...DEFAULT_CONFIG, folders: ['D:\papers', '/home/me/papers'], lastFolder: 'D:\papers' },
+      home,
+      env,
+    )
+    assert.deepEqual(saved.folders, ['D:\papers', '/home/me/papers'])
+    const reloaded = await readConfig(home, env)
+    assert.deepEqual(reloaded.folders, ['D:\papers', '/home/me/papers'])
+    assert.equal(reloaded.lastFolder, 'D:\papers')
+    // 0.20.0 之前的配置文件没有 folders 字段：读回来是空清单，面板照常工作。
+    assert.deepEqual(normalizeConfig({ lastFolder: '/a' }).folders, [])
+  })
 })

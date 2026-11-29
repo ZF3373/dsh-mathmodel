@@ -25,8 +25,14 @@ verify 步骤的固定动作：
 | idea 想法生成 | 从综述缺口提炼研究想法与贡献点 | `reports/IDEA_REPORT.md` | |
 | novelty 新颖性验证 | 逐条核对贡献点与已有工作的差异 | `reports/NOVELTY_REPORT.md` | ✓ 研究方向须用户确认 |
 | experiment 实验闭环 | 计划→代码→审查→运行→结果→消融（见 experiment 规范） | 脚本、登记、图各 ≥1 + `reports/EXPERIMENT_REPORT.md` | ✓ 实验结果须用户确认 |
-| writing 论文撰写 | 按章节组织正文 | 主文件存在且至少一节有正文 | |
+| writing 论文撰写 | 按章节组织正文；先用面板「写作支撑」卡片汇总素材、收集引用 | 主文件存在且至少一节有正文 | |
 | review 对抗审稿 | 跨模型审稿循环（见 review 规范） | 论文零 error + 审稿 ≥1 轮且最新评分达标 + 无审后改动 | ✓ 提交前须用户确认 |
+
+writing 步骤的面板辅助（产物不是门禁项，但写之前先备齐）：
+
+1. **写作素材包**：面板「生成写作素材包」把想法、新颖性结论、登记数值、图表清单、实验报告节选、文献库条目汇成 `reports/WRITING_BRIEF.md`——动笔前先读它，数与图都有出处。
+2. **引用候选**：面板「检索引用候选」按检索词（留空默认绑定想法标题）检索真实文献并入库，清单落 `reports/CITATION_CANDIDATES.md`；引用只引这里的键。
+3. **导出 references.bib**：正文写完、引用键落定后，面板「导出 references.bib」把文献库合成 BibTeX 到论文目录；`mma_check` 再核对 CITE_UNRESOLVED / CITE_UNUSED。
 
 科研模板下 `mma_check` 的四阶段映射：modeling = survey+idea+novelty，coding = experiment，writing = writing，verify = review。
 
@@ -50,9 +56,11 @@ verify 步骤的固定动作：
 ├── reports/
 │   ├── ANALYSIS_MODELING_REPORT.md  竞赛：建模报告
 │   ├── LITERATURE_SURVEY.md         科研：结构化文献综述
-│   ├── IDEA_REPORT.md               科研：研究想法与贡献点
+│   ├── IDEA_REPORT.md               科研：研究想法与贡献点（含对擂胜率，若有）
 │   ├── NOVELTY_REPORT.md            科研：新颖性验证
-│   └── EXPERIMENT_REPORT.md         科研：实验报告（计划/环境/结果/消融）
+│   ├── EXPERIMENT_REPORT.md         科研：实验报告（计划/环境/结果/消融）
+│   ├── WRITING_BRIEF.md             科研：写作素材包（面板「写作支撑」产出）
+│   └── CITATION_CANDIDATES.md       科研：引用候选清单（面板「写作支撑」产出）
 ├── code/                          求解与实验代码，每个子问题一个入口
 ├── results/
 │   └── registry.json              结果登记表，论文数值的唯一事实来源
@@ -62,6 +70,7 @@ verify 步骤的固定动作：
 ├── data/                          数据附件（同上：Excel / CSV / 压缩包）
 └── paper/                         论文源文件
     ├── main.typ | main.tex | paper.md
+    ├── references.bib             文献表（面板「导出 references.bib」生成，typst/latex）
     └── sections/
 ```
 

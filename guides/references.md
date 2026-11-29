@@ -25,6 +25,15 @@
 
 也可以直接用 `thebibliography` 环境与 `\bibitem{key}`。
 
+## 引用闭环（面板一键）
+
+写作阶段的引用按四步走，全程只碰真实文献：
+
+1. **检索候选**：面板「检索引用候选」（流水线页「写作支撑」卡片）按检索词检索 Semantic Scholar/OpenAlex——留空时默认用绑定想法标题与项目标题。命中的文献自动登记进文献库，候选清单落 `reports/CITATION_CANDIDATES.md`（含键、作者、年份、被引数与摘要头）。
+2. **只引库内键**：写作时引用候选清单里的键（`@key` / `\cite{key}`）。文献表里出现文献库里没有的键会报 `LIT_BIB_UNTRACKED`——先入库再引用。
+3. **导出文献表**：面板「导出 references.bib」把文献库整表合成 BibTeX，写到论文主文件同目录的 `references.bib`，与骨架的 `#bibliography("references.bib")` / `\bibliography{references}` 直接对接；markdown 论文没有 bib 文件表，把文献列表写在末尾即可。
+4. **核对**：`mma_check` 校验三个方向——正文引用的键有定义（`CITE_UNRESOLVED`）、文献表条目都被引用过（`CITE_UNUSED`）、文献表与登记一致（`LIT_BIB_UNTRACKED`）。
+
 ## 文献质量
 
 - 优先期刊论文、正规出版的书籍与官方文档。

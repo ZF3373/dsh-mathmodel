@@ -18,7 +18,7 @@ function paperText(files) {
 }
 function reviewPrompt(rubric, paper) {
     return [
-        rubric.trim().length === 0 ? '' : `项目自带的评审规范（优先据此打分）：\n${rubric}`,
+        rubric.trim().length === 0 ? '' : `项目自带的评审规范（维度定义与下方的表单一致）：\n${rubric}`,
         REVIEW_DIMENSION_FORM,
         `待审论文：\n\n${paper}`,
     ]

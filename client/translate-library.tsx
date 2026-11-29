@@ -710,7 +710,7 @@ export function TranslateLibraryPanel({ api }: { api: TranslateLibraryApi }) {
                 ? `没找到 RetainPDF 数据目录（找过：${retain.searched.slice(0, 3).join('、')}）。装好 RetainPDF 并翻过一本书后这里会列出译文。`
                 : 'RetainPDF 里还没有已翻译的书。'
               : filter === 'local'
-                ? '本机还没有翻译记录。去「文章」页选文件夹发起一次翻译。'
+                ? '本机还没有翻译记录。在「文章」页添加文件夹并发起翻译，翻好的文章会自动出现在这里。'
                 : filter === 'folder'
                   ? '还没有添加目录。用上面的「添加目录」把第三方工具翻好的 PDF 目录挂进来。'
                   : '译文库是空的：RetainPDF 没有成品、本机没翻过、也没添加目录。'}

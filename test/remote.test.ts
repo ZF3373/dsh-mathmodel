@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import { ToolArgsError, type ToolDefinition } from '@deepseek-ai/dsh-tools'
@@ -114,5 +115,31 @@ test('Remote 参数错误保留 ToolArgsError 的违规清单', async () => {
         return true
       },
     )
+  })
+})
+
+test('Remote paperConfigWrite 支持整表替换 folders 清单，读回一致', async () => {
+  await withTempDir(async (dir) => {
+    // paperConfigWrite 走默认 home/env 读插件数据目录：测试里用 DSH_MATHMODEL_DATA_DIR 隔离。
+    const previous = process.env.DSH_MATHMODEL_DATA_DIR
+    process.env.DSH_MATHMODEL_DATA_DIR = join(dir, 'data')
+    try {
+      const remote = service()
+      const saved = await remote.paperConfigWrite(
+        { folders: ['D:\papers', '', 'D:\papers'], lastFolder: 'D:\papers' },
+        new AbortController().signal,
+      ) as { folders?: string[]; lastFolder?: string }
+      assert.deepEqual(saved.folders, ['D:\papers'])
+      assert.equal(saved.lastFolder, 'D:\papers')
+      const reread = await remote.paperConfigRead({}, new AbortController().signal) as { folders?: string[] }
+      assert.deepEqual(reread.folders, ['D:\papers'])
+      // 不传 folders 的 patch 不动清单。
+      const untouched = await remote.paperConfigWrite({ instructions: '语气正式' }, new AbortController().signal) as { folders?: string[]; instructions?: string }
+      assert.deepEqual(untouched.folders, ['D:\papers'])
+      assert.equal(untouched.instructions, '语气正式')
+    } finally {
+      if (previous === undefined) delete process.env.DSH_MATHMODEL_DATA_DIR
+      else process.env.DSH_MATHMODEL_DATA_DIR = previous
+    }
   })
 })

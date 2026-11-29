@@ -68,6 +68,11 @@ export const MATHMODEL_REMOTE: TypertRemoteContribution = {
     endpoint('searchLiterature', [projectDir(), input()]),
     endpoint('registerPapers', [projectDir(), papers()]),
     endpoint('checkNovelty', [projectDir(), input()]),
+    // 0.22.0：写作引用闭环 + 素材包 + 想法对擂（对标 AI-Scientist 的 writeup / rank_ideas）
+    endpoint('citationCandidates', [projectDir(), input()]),
+    endpoint('exportBib', [projectDir()]),
+    endpoint('writeupBrief', [projectDir()]),
+    endpoint('rankIdeas', [projectDir(), input()]),
     // 0.7.0：实验闭环
     endpoint('experimentBoard', [projectDir()]),
     endpoint('planExperiments', [projectDir(), input()]),

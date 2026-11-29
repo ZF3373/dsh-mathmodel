@@ -56,7 +56,7 @@
 
 | 来源 | 内容 | 点开之后 |
 |---|---|---|
-| **本机翻译** | 本插件自己翻的结果（`~/.dsh/mathmodel/papers/<id>/result.json`） | 块级阅读器：公式是 LaTeX、段落是译文，无版面重排（与「文章」页同一份渲染） |
+| **本机翻译** | 本插件自己翻的结果（`~/.dsh/mathmodel/papers/<id>/result.json`）——「文章」页翻完的文章**自动**出现在这里，无需手动添加 | 块级阅读器：公式是 LaTeX、段落是译文，无版面重排（与「文章」页同一份渲染） |
 | **文件夹** | 你添加的任意目录里的 PDF——给 PDFMathTranslate、沉浸式翻译等第三方工具的成品留的口子 | 自绘 PDF 阅读器（pdf.js，无浏览器黑框） |
 | **RetainPDF** | RetainPDF 的磁盘产物 | 译文 / 对照 / 原文三栏，对照按需向它的后端要 |
 
@@ -65,6 +65,19 @@
 **文件夹来源的规矩**：只存目录路径（`~/.dsh/mathmodel/library.json`），不复制文件、不建索引——目录里换了内容，点刷新就是最新的。只扫一层（论文目录里的 `supplement/` 不该混进列表），只认 PDF。**移除目录只是忘掉它，不删磁盘文件**。某个目录被删掉或权限变了，只在列表里给一条红字，其它来源照常列出。
 
 **未完成的本机任务点不开**：点击「翻译中 / 失败」的行只会提示「还没翻完」，不会给一个空白阅读器。
+
+### PDF 阅读体验（0.21.0）
+
+自绘阅读器（译文库、RetainPDF 三栏、文章页预览共用一份）在这一版集中补齐了六件阅读手感的事：
+
+- **高清渲染**：canvas 背板按 `devicePixelRatio` 放大（封顶 2×），CSS 尺寸不变——Windows 125–150% 显示缩放的屏幕上文字不再发糊。
+- **缩放不丢位置**：放大/缩小/拖右栏宽度后，按「当前页 + 页内相对位置」把视口拉回原处；适应宽度模式下拖宽右栏不再让读到的内容漂走。
+- **Ctrl + 滚轮缩放**：与桌面阅读器同一习惯。
+- **页码输入 + 上/下页**：‹ ›步进，页码框直接输入回车跳页，替换了原来上百页很难选的下拉框。
+- **占位准了 + 位置记忆**：打开文档就预取每页尺寸（上限 400 页，超出仍按需上报），滚动条不再乱跳；同一份文档切走再回来，从上次读到的比例继续（sessionStorage）。
+- **键盘翻页**：点进阅读区后 ↑/↓、PageUp/PageDown、Home/End 可用；解析时显示百分比进度。
+
+另修一处布局暗病：放大到超出面板宽度时原来用 flex 居中，左侧内容会被裁进滚不到的区域，改 auto margin 后正确可滚。
 
 下面是 RetainPDF 这一路的细节（0.11.0 – 0.14.0）。
 
@@ -116,11 +129,19 @@ PDF 从宿主取字节（`retainPdfFile` / `retainPdfSideBySide` 端点，base64
 
 路径安全上，面板传回来的绝对路径会在宿主侧重新校验：只放行 `<数据目录>/jobs/<job_id>/(rendered|source)/*.pdf` 与 `artifacts/*-side-by-side.pdf`，其余（数据目录外的文件、目录穿越、artifacts 里的其它文件、非 PDF）一律拒绝；`jobId` 另外过一层 `^[0-9A-Za-z_-]{1,64}$`，免得它被拼进 API 地址。`test/retainpdf.test.ts` 逐条钉着这些边界。
 
-### 文章页：自己选文件夹、自己翻译（0.15.0）
+### 文章页：自己选文件夹、自己翻译（0.15.0；0.20.0 起文件夹可加多个）
 
-「译文」页读的是 RetainPDF **已经翻好的成品**；「文章」页是**你自己翻的**——选一个放论文的文件夹，
+「译文」页读的是 RetainPDF **已经翻好的成品**；「文章」页是**你自己翻的**——添加放论文的文件夹，
 里面的 PDF 列出来，点一下就翻，翻完直接在面板里读。两页数据源、存储位置、代码路径完全分开，
 原有译文查看路径一个字节都没动。
+
+**0.20.0 的两处变化**：
+
+- **文件夹清单**：加过的目录以 chips 留在页面顶部，点一下切换、✕ 从清单移除（不删磁盘文件），
+  不再是「每次选一个顶掉上一个」；清单存进 paper-translate.json，上限 12 个。
+- **翻完自动进译文库**：「文章」页翻完的文章自动出现在「译文库」页的**本机翻译**分段里
+  （0.17.0 起的合并行为），翻完的行会提示「已自动存入译文库」；未完成的任务在译文库里置灰显示进度，
+  点开会给「还没翻完」的提示而不是空页。
 
 **为什么不复用 RetainPDF 的接口。** 一开始的版本是调它的 HTTP API 发起任务。这次按需求改成
 插件自己跑流水线，代价是要自己实现 OCR 与块级翻译，好处是不依赖那个进程。
@@ -239,11 +260,11 @@ $$ \lambda^{(*)} = \underset{\lambda\in\Lambda}{argmin} \; \mathbb{E}_{x\sim\mat
 
 ### 直连与权限
 
-面板通过 owner-only 的 `mathmodel` Remote 命名空间直连宿主，共 56 个端点：
+面板通过 owner-only 的 `mathmodel` Remote 命名空间直连宿主，共 60 个端点：
 
 - 项目与登记：`probe`、`settings`、`init`、`guide`、`record`、`check`、`translateWorkspace`、`glossary`、`library`
 - 工作流与审稿：`workflowStart`、`workflowStatus`、`workflowApprove`、`reviewStatus`、`reviewRecord`、`reviewRun`、`reviewFixTasks`
-- 研究与实验：`ideaBoard`、`generateIdeas`、`refineIdea`、`removeIdea`、`searchLiterature`、`registerPapers`、`checkNovelty`、`experimentBoard`、`planExperiments`、`bindExperiment`、`stepExperiment`、`experimentNotes`、`reopenExperiment`
+- 研究与实验：`ideaBoard`、`generateIdeas`、`refineIdea`、`removeIdea`、`searchLiterature`、`registerPapers`、`checkNovelty`、`experimentBoard`、`planExperiments`、`bindExperiment`、`stepExperiment`、`experimentNotes`、`reopenExperiment`、`writeupBrief`、`citationCandidates`、`exportBib`、`rankIdeas`
 - 文件直改与生成：`readText`、`writeText`、`createFile`、`deleteFile`、`renameFile`、`translateContinue`、`figureReplan`
 - RetainPDF 译文：`retainPdfLibrary`、`retainPdfFile`、`retainPdfSideBySide`
 - 本机文章翻译：`paperFolder`、`paperConfigRead`、`paperConfigWrite`、`paperConfigProbe`、`paperTasks`、`paperResult`、`paperDelete`、`paperTranslate`、`paperPdfFile`
@@ -270,7 +291,18 @@ $$ \lambda^{(*)} = \underset{\lambda\in\Lambda}{argmin} \; \mathbb{E}_{x\sim\mat
 - 它靠 `temperature=0.75` 制造 ensemble 多样性；宿主 `llm.stream` 没有温度参数，改用**严/宽两种评审人设**交替，分歧照样出得来。
 - 它跑真 GPU 训练、`timeout=7200`；本包默认 `experimentTimeoutMs=600000` 且脚本在**审计钩子沙箱**内执行——只允许写工作区，越界写入与目录变更直接抛 `PermissionError`（复用图表重绘那套 `runner.py`）。
 - 它 `num_fs_examples` 喂真会议论文原文做 few-shot；本包不内置他人论文正文，改为把 `guides/review.md` 的评审规范塞进提示词。
-- **逐节撰写 + 两轮精炼（`perform_writeup`）没有实现**：面板能生成想法、判新颖性、跑实验、出审稿意见，但论文正文仍由你或 AI 写。这是有意留下的缺口，不是遗漏。
+- **逐节撰写 + 两轮精炼（`perform_writeup`）没有整段照搬**：论文正文仍由你或会话里的 AI 写——但 0.22.0 起面板补上了它的「弹药库」（见下），写作不再两手空空。
+
+### 写作支撑与想法对擂（0.22.0）
+
+0.22.0 参照 AI-Scientist 的 writeup 与 `rank_ideas`，把科研线写作阶段与想法排序的缺口补上：
+
+- **写作支撑**（流水线页「写作支撑」卡片）：「生成写作素材包」把想法、新颖性结论、登记数值、图表清单、实验报告节选、文献库条目汇成一页 `reports/WRITING_BRIEF.md`；「检索引用候选」（`citationCandidates`）按检索词（留空默认绑定想法标题）检索 Semantic Scholar/OpenAlex，命中文献自动入库，清单落 `reports/CITATION_CANDIDATES.md`；「导出 references.bib」（`exportBib`）把文献库整表合成 BibTeX 写到论文主文件同目录，与骨架的 `#bibliography("references.bib")` 直接对接。
+- **想法对擂**（研究页「对擂排序」，`rankIdeas`）：未撞车的候选按总分预筛出前 6 条（上限 8），两两对战由评审模型裁决，胜率写回档案，IDEA_REPORT 增加「对擂胜率」列并改按胜率排序。对擂不替代新颖性判定——撞车的想法不参赛。
+- **审稿 rubric 统一**：`guides/review.md` 的评分规范改成与 ensemble 表单一致的七维度制（原创/质量/清晰/意义/可靠/呈现/贡献 1–4 + 总评 1–10 + 信心 1–5 + Accept/Reject），手动跨模型登记的 score = 总评 × 10；整篇规范仍作为「评审维度说明」注入 ensemble 提示词，不再出现两套 rubric 打架。
+- **AI 使用披露检查**：`AI_DISCLOSURE_MISSING`（warn，仅科研论文）——正文里找不到「AI 使用声明」式措辞就提示补一节；竞赛项目不查（美赛的 AI 使用报告属附录要求）。
+
+仍然不做的：AI-Scientist v2 的 agentic 树搜索、VLM 审图，以及无监督改稿 agent（修改清单 + 审批门已经构成闭环，直改论文会绕过人的把关）。
 
 `mma_check` 会顺带盯住这条流水线：科研项目下新增 `IDEA_THIN`、`NOVELTY_UNCHECKED`、`IDEA_NOT_NOVEL`、`EXPERIMENT_FAILED`、`EXPERIMENT_UNRECORDED`、`REVIEW_ETHICS` 六条判定（见下表）。
 
@@ -278,9 +310,9 @@ $$ \lambda^{(*)} = \underset{\lambda\in\Lambda}{argmin} \; \mathbb{E}_{x\sim\mat
 
 在 dsh `0.2.2-rc.5` 上实测过 0.1.x–0.6.x 的安装与工具注册（0.1.x 三轮实测记录见 [design.md](design.md) 第 11 节）；0.7.0、0.8.0 与 0.9.0 用「桩 ctx 物化 bundle 跑 apply」的方式做了注册级验收，0.9.0 另外加了一个真跑组件树的渲染级探针（见下）。
 
-版本脉络：0.2.0 翻译与文献；0.3.0 桌面面板；0.4.0 文件总管；0.5.0 参考 Modex 加工作流流水线、审批门与对抗审稿循环；0.6.0 面板改成操作主体（owner-only Remote、文件直改、宿主模型独立生成）；0.6.1 修打包脚本少写 `}` 导致面板入口静默消失；0.7.0 参考 AI-Scientist 加想法生成 / 新颖性检索 / 实验闭环 / ensemble 审稿，面板录入换成表单，并把构建产物入库做到装完即用；0.8.0 面板从「左侧栏入口 + 占满主列」改成右侧栏 tab（两段注册 + 引导页胶囊 + 侧栏按钮），并按右栏宽度自适应；0.9.0 面板按赛道分成「数模竞赛」与「科研论文」两部分：视图集合、顶部阶段条与总览卡片各自分化，有项目时跟随 `kind` 锁死、没项目时记住你上次选的赛道；0.11.0 新增「译文」页：直读 RetainPDF 的译文产物（数据目录自动探测、原文靠 pipeline_summary 接回、路径在宿主侧重校验），不依赖它的后端进程；0.12.1 译文页改成直接用 PDF 读、书名取第 1 页标题块里真正的中文题（原先只能显示 05 / main 这类编号）；0.13.0 译文页加「对照」：读 RetainPDF 自己排的 `side-by-side.pdf`（左原文右译文、公式图表都在 PDF 里），盘上没有时请它现排一次再读回**无水印原件**；0.14.0 把 `<embed>` 换成自绘阅读器（内嵌 pdf.js，gzip 后的 worker 解压成 Blob Worker），去掉 Chromium 内置查看器那圈改不掉的黑框，工具条换成面板自己的；0.15.1 修「文章」页三处暗病（选择文件夹接错命名空间导致点了没反应、翻译同步阻塞无进度、进度写盘临时名冲突）；0.15.0 新增「文章」页：面板内选文件夹 → 浏览 PDF → 发起翻译 → 读译文，走自建流水线（PaddleOCR 云服务做块级版面分析拿真 LaTeX 公式 + DSH 已有模型做块级翻译，公式块永不送模型），配置存插件数据目录且改完即时生效，与原有「译文」页完全并存；0.18.0 面板初始化改成一键完成（赛道定类型、探测推标题/引擎/语言、无问答弹窗），配置改去「总览」的「项目设置」；0.19.0 对标 MathModelAgent 补齐竞赛线：建模选型知识库 guide、编译检查（面板「编译论文」按钮 + 端点）、摘要与灵敏度章节检查、验收报告要求；0.10.0 把面板内部状态从 window 事件总线换成实例级 store（修掉同一会话开两个分栏时弹窗两处同时出现），提示条改成会自动消失、`keepMounted` 保住切走的面板状态、注册改由 `ctx.effect` 回收，并接上右栏的刷新命令。
+版本脉络：0.2.0 翻译与文献；0.3.0 桌面面板；0.4.0 文件总管；0.5.0 参考 Modex 加工作流流水线、审批门与对抗审稿循环；0.6.0 面板改成操作主体（owner-only Remote、文件直改、宿主模型独立生成）；0.6.1 修打包脚本少写 `}` 导致面板入口静默消失；0.7.0 参考 AI-Scientist 加想法生成 / 新颖性检索 / 实验闭环 / ensemble 审稿，面板录入换成表单，并把构建产物入库做到装完即用；0.8.0 面板从「左侧栏入口 + 占满主列」改成右侧栏 tab（两段注册 + 引导页胶囊 + 侧栏按钮），并按右栏宽度自适应；0.9.0 面板按赛道分成「数模竞赛」与「科研论文」两部分：视图集合、顶部阶段条与总览卡片各自分化，有项目时跟随 `kind` 锁死、没项目时记住你上次选的赛道；0.11.0 新增「译文」页：直读 RetainPDF 的译文产物（数据目录自动探测、原文靠 pipeline_summary 接回、路径在宿主侧重校验），不依赖它的后端进程；0.12.1 译文页改成直接用 PDF 读、书名取第 1 页标题块里真正的中文题（原先只能显示 05 / main 这类编号）；0.13.0 译文页加「对照」：读 RetainPDF 自己排的 `side-by-side.pdf`（左原文右译文、公式图表都在 PDF 里），盘上没有时请它现排一次再读回**无水印原件**；0.14.0 把 `<embed>` 换成自绘阅读器（内嵌 pdf.js，gzip 后的 worker 解压成 Blob Worker），去掉 Chromium 内置查看器那圈改不掉的黑框，工具条换成面板自己的；0.15.1 修「文章」页三处暗病（选择文件夹接错命名空间导致点了没反应、翻译同步阻塞无进度、进度写盘临时名冲突）；0.15.0 新增「文章」页：面板内选文件夹 → 浏览 PDF → 发起翻译 → 读译文，走自建流水线（PaddleOCR 云服务做块级版面分析拿真 LaTeX 公式 + DSH 已有模型做块级翻译，公式块永不送模型），配置存插件数据目录且改完即时生效，与原有「译文」页完全并存；0.20.0 文章页文件夹改成可加多个（chips 切换/移除），并明确「翻完的文章自动进译文库」；0.21.0 PDF 阅读体验集中补齐：devicePixelRatio 高清渲染、缩放/拖宽后锚定阅读位置、Ctrl+滚轮缩放、页码输入与上/下页、页面尺寸预取与位置记忆、键盘翻页与解析进度；0.22.0 参考 AI-Scientist 补齐科研写作线：写作素材包 / 引用候选 / 导出 references.bib（写作支撑卡片）、想法两两对擂排序、审稿 rubric 与 ensemble 表单统一成七维度制、科研论文 AI 使用声明检查；0.18.0 面板初始化改成一键完成（赛道定类型、探测推标题/引擎/语言、无问答弹窗），配置改去「总览」的「项目设置」；0.19.0 对标 MathModelAgent 补齐竞赛线：建模选型知识库 guide、编译检查（面板「编译论文」按钮 + 端点）、摘要与灵敏度章节检查、验收报告要求；0.10.0 把面板内部状态从 window 事件总线换成实例级 store（修掉同一会话开两个分栏时弹窗两处同时出现），提示条改成会自动消失、`keepMounted` 保住切走的面板状态、注册改由 `ctx.effect` 回收，并接上右栏的刷新命令。
 
-`pnpm test` 152 个用例全绿，覆盖：四个引擎（想法档案、检索解析与两个引擎、实验闭环的改码/执行/回喂/重试/备份、ensemble 的均值与元审）、工作区探测与 `mma_init` 零参数初始化、六条新检查项、Remote 端点与 descriptor 的 1:1 契约、路径安全、原子写、模型流式调用、客户端 bundle 的格式与基座模块白名单，**0.8.0 的右栏注册契约**——用桩 `ctx` 物化 `lib/client.js` 并真跑一遍 `apply`，核对 tab 类型（id/kind/引导页胶囊）、正文槽 keyed 派发与按会话注入、侧栏按钮点击即 `openTab('mathmodel')`，并断言 `main` / `sidebar.panellist` 两个左侧栏入口已经消失——以及 **0.9.0 的赛道切分**：竞赛四页 / 科研六页、`trackOfKind` 与 `kindOfTrack` 的双向映射、公共页顺序一致。
+`pnpm test` 237 个用例全绿，覆盖：四个引擎（想法档案、检索解析与两个引擎、实验闭环的改码/执行/回喂/重试/备份、ensemble 的均值与元审）、工作区探测与 `mma_init` 零参数初始化、六条新检查项、Remote 端点与 descriptor 的 1:1 契约、路径安全、原子写、模型流式调用、客户端 bundle 的格式与基座模块白名单，**0.8.0 的右栏注册契约**——用桩 `ctx` 物化 `lib/client.js` 并真跑一遍 `apply`，核对 tab 类型（id/kind/引导页胶囊）、正文槽 keyed 派发与按会话注入、侧栏按钮点击即 `openTab('mathmodel')`，并断言 `main` / `sidebar.panellist` 两个左侧栏入口已经消失——以及 **0.9.0 的赛道切分**：竞赛四页 / 科研六页、`trackOfKind` 与 `kindOfTrack` 的双向映射、公共页顺序一致。
 
 > **0.10.0 的渲染级探针**：另跑了 15 条断言，覆盖提示的出现→3 秒自动消失、`dismissNotice` 立刻关闭、两个会话的 store 互不影响、同一会话重复取 inject face 拿到同一份 api/store、`keepMounted` 已声明、刷新命令只绑定一次且注册了 cleanup、缺 `useTabInfo` 时不抛错，以及产物里不再有任何 `mathmodel:` 的 window 事件监听或派发。
 >

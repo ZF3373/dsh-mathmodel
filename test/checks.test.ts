@@ -9,6 +9,7 @@ import { labelRefCheck } from '../src/checks/labels.js'
 import { includeCheck } from '../src/checks/includes.js'
 import { abstractValueCheck } from '../src/checks/abstract.js'
 import { abstractMissingCheck, sensitivityMissingCheck } from '../src/checks/contest.js'
+import { disclosureCheck } from '../src/checks/disclosure.js'
 import { figureCheck } from '../src/checks/figures.js'
 import { listHeavyCheck, placeholderCheck, sectionEmptyCheck } from '../src/checks/text.js'
 import { untrackedNumberCheck, valueCheck } from '../src/checks/values.js'
@@ -339,6 +340,27 @@ test('竞赛论文缺摘要或灵敏度章节时提示，科研项目不查', as
   const paperProject = context(typstAdapter, [noAbstract], { project: { ...PROJECT, kind: 'paper' } })
   assert.deepEqual(await abstractMissingCheck.run(paperProject), [])
   assert.deepEqual(await sensitivityMissingCheck.run(paperProject), [])
+})
+
+test('科研论文缺 AI 使用声明时提示；有声明措辞或竞赛项目不报', async () => {
+  const plain = file('= 结论\n\nRMSE 为 0.1479。\n')
+  const contest = context(typstAdapter, [plain])
+  assert.deepEqual(await disclosureCheck.run(contest), [])
+
+  const paperPlain = context(typstAdapter, [plain], { project: { ...PROJECT, kind: 'paper' } })
+  const issues = await disclosureCheck.run(paperPlain)
+  assert.deepEqual(issues.map((issue) => issue.code), ['AI_DISCLOSURE_MISSING'])
+  assert.equal(issues[0]?.severity, 'warn')
+
+  // 正文讨论 LLM 不算声明；声明式措辞才算。
+  const discussesLlm = context(typstAdapter, [file('= 方法\n\n我们对比了若干大语言模型。\n')], { project: { ...PROJECT, kind: 'paper' } })
+  assert.deepEqual((await disclosureCheck.run(discussesLlm)).map((row) => row.code), ['AI_DISCLOSURE_MISSING'])
+
+  const declared = context(typstAdapter, [file('= AI 使用声明\n\n论文写作使用了 AI 辅助，作者对全部内容负责。\n')], { project: { ...PROJECT, kind: 'paper' } })
+  assert.deepEqual(await disclosureCheck.run(declared), [])
+
+  const english = context(markdownAdapter, [file('# Acknowledgements\n\nThis manuscript was prepared with AI-assisted drafting.\n')], { project: { ...PROJECT, kind: 'paper' } })
+  assert.deepEqual(await disclosureCheck.run(english), [])
 })
 
 test('图表检查：缺图是 error，缺 caption 与未引用是 warn', async () => {

@@ -186,9 +186,28 @@ export function ideasToPromptBlock(ideas) {
     })
         .join('\n\n');
 }
+/** 有任何想法带过对擂数据时，表格才多出「对擂胜率」列，排序也改成胜率优先。 */
+function duelAware(ideas) {
+    return ideas.some((idea) => idea.duelBattles !== undefined && idea.duelBattles > 0);
+}
+function duelWinRate(idea) {
+    if (idea.duelBattles === undefined || idea.duelBattles <= 0)
+        return null;
+    return (idea.duelWins ?? 0) / idea.duelBattles;
+}
 /** 渲染 reports/IDEA_REPORT.md。步骤完成度由这个文件是否存在推导。 */
 export function renderIdeaReport(archive, projectTitle) {
-    const ranked = [...archive.ideas].sort((a, b) => ideaTotalScore(b) - ideaTotalScore(a));
+    const withDuel = duelAware(archive.ideas);
+    const ranked = [...archive.ideas].sort((a, b) => {
+        if (withDuel) {
+            const ra = duelWinRate(a) ?? -1;
+            const rb = duelWinRate(b) ?? -1;
+            if (ra !== rb)
+                return rb - ra;
+        }
+        return ideaTotalScore(b) - ideaTotalScore(a);
+    });
+    const sortNote = withDuel ? '按「对擂胜率 → 三项总分」排序' : '按「重要性 + 可行性 + 新颖性」总分排序';
     const lines = [
         `# 研究想法清单`,
         '',
@@ -196,14 +215,19 @@ export function renderIdeaReport(archive, projectTitle) {
         archive.direction === undefined || archive.direction.trim().length === 0 ? '' : `研究方向：${archive.direction.trim()}`,
         `更新时间：${archive.updatedAt}`,
         '',
-        `共 ${ranked.length} 个想法，按「重要性 + 可行性 + 新颖性」总分排序。三项均为模型自评的 1–10 分，偏保守。`,
+        `共 ${ranked.length} 个想法，${sortNote}。三项均为模型自评的 1–10 分，偏保守。`,
         '',
-        '| # | 名称 | 标题 | 重要性 | 可行性 | 新颖性 | 总分 | 新颖性判定 |',
-        '|---|---|---|---|---|---|---|---|',
+        withDuel
+            ? '| # | 名称 | 标题 | 重要性 | 可行性 | 新颖性 | 总分 | 对擂胜率 | 新颖性判定 |'
+            : '| # | 名称 | 标题 | 重要性 | 可行性 | 新颖性 | 总分 | 新颖性判定 |',
+        withDuel ? '|---|---|---|---|---|---|---|---|---|' : '|---|---|---|---|---|---|---|---|',
     ];
     ranked.forEach((idea, index) => {
         const verdict = idea.novel === undefined ? '未判定' : idea.novel ? '通过' : '撞车';
-        lines.push(`| ${index + 1} | \`${idea.name}\` | ${idea.title.replace(/\|/g, '\\|')} | ${idea.interestingness} | ${idea.feasibility} | ${idea.novelty} | ${ideaTotalScore(idea)} | ${verdict} |`);
+        const rate = duelWinRate(idea);
+        const duelCell = rate === null ? '—' : `${(rate * 100).toFixed(0)}%（${String(idea.duelWins ?? 0)}/${String(idea.duelBattles)}）`;
+        const base = `| ${index + 1} | \`${idea.name}\` | ${idea.title.replace(/\|/g, '\\|')} | ${idea.interestingness} | ${idea.feasibility} | ${idea.novelty} | ${ideaTotalScore(idea)} |`;
+        lines.push(withDuel ? `${base} ${duelCell} | ${verdict} |` : `${base} ${verdict} |`);
     });
     for (const idea of ranked) {
         lines.push('', `## ${idea.title}`, '', `标识：\`${idea.name}\``, '');

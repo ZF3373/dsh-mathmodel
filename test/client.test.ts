@@ -485,3 +485,17 @@ test('收件箱走 Remote 端点，客户端不直接摸文件系统', () => {
   assert.ok(bundle.includes('本机环境'), 'bundle 缺环境自检区块')
   assert.ok(!/require\(\s*['"]node:fs/.test(bundle), '客户端不能直接 require node:fs')
 })
+
+test('stepZoom：档外连续值也要落到紧邻的下一/上一档，到端点停住', async () => {
+  const { stepZoom } = await import('../client/pdf-reader.js')
+  // 档位上的值：+ 一步 / − 一步
+  assert.equal(stepZoom(1, 1), 1.15)
+  assert.equal(stepZoom(1, -1), 0.8)
+  // 适应宽度给的连续值（如 107%）：放大去 115%，缩小回 100%
+  assert.equal(stepZoom(1.07, 1), 1.15)
+  assert.equal(stepZoom(1.07, -1), 1)
+  // 端点：最小档再缩小、最大档再放大都停在原值
+  assert.equal(stepZoom(0.5, -1), 0.5)
+  assert.equal(stepZoom(2.5, 1), 2.5)
+  assert.equal(stepZoom(2.5, -1), 2)
+})
