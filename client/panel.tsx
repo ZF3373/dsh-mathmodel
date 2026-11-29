@@ -175,6 +175,7 @@ const STAGE_LABEL: Record<Stage, string> = {
 
 type PanelModel =
   | { kind: 'no-session' }
+  | { kind: 'no-workspace' }
   | { kind: 'no-project'; sessionId: string }
   | {
       kind: 'ok'
@@ -697,6 +698,8 @@ async function deriveStages(
 }
 
 async function loadPanelModel(ctx: PanelContext, sessionId: string, signal?: AbortSignal): Promise<PanelModel> {
+  // 会话在但工作区没绑：与「没初始化项目」是两回事，别给误导性的初始化入口。
+  if (projectDirOf(ctx) === null) return { kind: 'no-workspace' }
   const gateway = ctx.remote.workspaceFiles
   if (!gateway) return { kind: 'no-project', sessionId }
   const projectRaw = await readWhole(gateway, sessionId, '.mma/project.json', signal)
@@ -999,6 +1002,16 @@ type PackageResult = { mode: 'submission' | 'backup'; path: string; bytes: numbe
 type ExportEntry = { path: string; bytes: number; modifiedAt: string }
 type FigureVersion = { id: string; createdAt: number; bytes: number; hasCode: boolean }
 
+/** 会话在但工作区没绑：初始化没有落盘位置，先指路绑定，不给点了必报错的按钮。 */
+function NoWorkspaceNote(): React.ReactElement {
+  return (
+    <div style={{ padding: 24, fontSize: 13, opacity: 0.7 }}>
+      当前会话没有绑定工作区。一键初始化需要一个项目目录作为落盘位置：
+      在会话输入框的工作区菜单里选择项目目录（或点宿主提示条上的「打开工作区」），绑定后回到本页即可初始化。
+    </div>
+  )
+}
+
 function OverviewPanel({ model, api, track, pipeline }: { model: PanelModel; api: PanelApi; track: Track; pipeline: PipelineModel | null }) {
   const [stats, setStats] = React.useState<PaperStats | null>(null)
   const [exports, setExports] = React.useState<ExportEntry[] | null>(null)
@@ -1018,6 +1031,7 @@ function OverviewPanel({ model, api, track, pipeline }: { model: PanelModel; api
   if (model.kind === 'no-session') {
     return <div style={{ padding: 24, fontSize: 13, opacity: 0.7 }}>还没有可用的会话。先在左侧新建一个会话，把项目目录设为工作区，再回到这个面板。</div>
   }
+  if (model.kind === 'no-workspace') return <NoWorkspaceNote />
   if (model.kind === 'no-project') {
     return (
       <div style={{ padding: 24, fontSize: 13, opacity: 0.7 }}>
@@ -2247,6 +2261,7 @@ type PipelineStep = {
 
 type PipelineModel =
   | { kind: 'no-session' }
+  | { kind: 'no-workspace' }
   | { kind: 'no-project'; sessionId: string }
   | {
       kind: 'ok'
@@ -2306,6 +2321,7 @@ function lastDecision(workflow: WorkflowRaw | null, step: string): { decision: s
 
 /** 与宿主同口径的简化步骤推导：面板只回答「产物在不在」，精确检查以工具为准。 */
 async function loadPipelineModel(ctx: PanelContext, sessionId: string, signal?: AbortSignal): Promise<PipelineModel> {
+  if (projectDirOf(ctx) === null) return { kind: 'no-workspace' }
   const gateway = ctx.remote.workspaceFiles
   if (!gateway) return { kind: 'no-project', sessionId }
   const project = parseProject((await readWhole(gateway, sessionId, '.mma/project.json', signal))?.text ?? null)
@@ -2440,6 +2456,7 @@ function PipelinePanel({ model, api }: { model: PipelineModel; api: PanelApi }) 
   if (model.kind === 'no-session') {
     return <div style={{ padding: 24, fontSize: 13, opacity: 0.7 }}>还没有可用的会话。先新建一个以项目目录为工作区的会话。</div>
   }
+  if (model.kind === 'no-workspace') return <NoWorkspaceNote />
   if (model.kind === 'no-project') {
     return (
       <div style={{ padding: 24, fontSize: 13, opacity: 0.7 }}>
@@ -2900,6 +2917,7 @@ type IdeaRow = {
 
 type ResearchModel =
   | { kind: 'no-session' }
+  | { kind: 'no-workspace' }
   | { kind: 'no-project' }
   | { kind: 'ok'; sessionId: string; ideas: IdeaRow[]; direction: string; report: string; hasReport: boolean; libraryTotal: number }
 
@@ -2918,6 +2936,7 @@ type LabRunRow = {
 
 type LabModel =
   | { kind: 'no-session' }
+  | { kind: 'no-workspace' }
   | { kind: 'no-project' }
   | {
       kind: 'ok'
@@ -3037,6 +3056,7 @@ function ResearchPanel({ model, api }: { model: ResearchModel; api: PanelApi }) 
   if (model.kind === 'no-session') {
     return <div style={{ padding: 24, fontSize: 13, opacity: 0.7 }}>还没有可用的会话。先新建一个以项目目录为工作区的会话。</div>
   }
+  if (model.kind === 'no-workspace') return <NoWorkspaceNote />
   if (model.kind === 'no-project') {
     return (
       <div style={{ padding: 24, fontSize: 13, opacity: 0.7 }}>
@@ -3138,6 +3158,7 @@ function LabPanel({ model, api }: { model: LabModel; api: PanelApi }) {
   if (model.kind === 'no-session') {
     return <div style={{ padding: 24, fontSize: 13, opacity: 0.7 }}>还没有可用的会话。先新建一个以项目目录为工作区的会话。</div>
   }
+  if (model.kind === 'no-workspace') return <NoWorkspaceNote />
   if (model.kind === 'no-project') {
     return (
       <div style={{ padding: 24, fontSize: 13, opacity: 0.7 }}>
@@ -3641,6 +3662,11 @@ function MathModelPanel(props: PanelProps) {
           没有绑定会话：新建一个以项目目录为工作区的会话后，文件树会出现。
         </div>
       )}
+      {view === 'files' && sessionId !== null && model?.kind === 'no-workspace' && (
+        <div style={{ flexShrink: 0, padding: '6px 10px', ...mutedStyle, borderTop: '1px solid rgba(127,127,127,0.25)' }}>
+          当前会话没有绑定工作区：在会话输入框的工作区菜单里选择项目目录后，文件树会出现。
+        </div>
+      )}
       {form !== null && <FormDialog request={form} />}
     </div>
   )
@@ -3732,8 +3758,9 @@ export async function apply(outer: PanelContext): Promise<() => Promise<void>> {
     }
 
     /** 新视图的数据源都走 Remote：项目没初始化时回落成 no-project，让界面给出一键初始化的入口。 */
-    const projectCall = async <T,>(run: (callBound: MethodCall) => Promise<T>): Promise<T | { kind: 'no-project' } | { kind: 'no-session' }> => {
+    const projectCall = async <T,>(run: (callBound: MethodCall) => Promise<T>): Promise<T | { kind: 'no-project' } | { kind: 'no-session' } | { kind: 'no-workspace' }> => {
       if (sessionIdOf(ctx) === null) return { kind: 'no-session' }
+      if (projectDirOf(ctx) === null) return { kind: 'no-workspace' }
       try {
         return await run(scopedCall())
       } catch (error) {
